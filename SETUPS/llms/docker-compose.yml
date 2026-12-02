@@ -15,12 +15,13 @@ services:
   # `--reasoning off` + `--reasoning-budget 0` là BẮT BUỘC: Gemma 4 là model
   # reasoning, thiếu hai cờ này thì toàn bộ max_tokens đi vào `reasoning_content`
   # và `content` trả về RỖNG (đã dính khi thử).
+  # Image chính thức của llama.cpp (có sẵn sm_120). Đo 02/12/2026 so với bản tự
+  # build cũ (build 11046), cùng prompt ~6k token, 800 token ra:
+  #   1 luồng: 161 -> 175 tok/s · 8 luồng: 272 -> 303 tok/s tổng, TTFT 4,1 -> 2,8 s
+  # MTP (--spec-type draft-mtp, drafter ggml-org Q8_0) KHÔNG bật: 1 luồng nhanh
+  # hơn (~217 tok/s) nhưng 8 luồng chậm đi (263 tok/s) — pipeline luôn chạy song song.
   gemma-4-26b:
-    build:
-      context: .
-      dockerfile: dockerfile.llamacpp
-      target: server
-    image: llamacpp-server:latest
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: llamacpp-gemma-4-26b
     environment:
       - LLAMA_ARG_HOST=0.0.0.0
@@ -49,6 +50,12 @@ services:
 
     ports:
       - "127.0.0.1:5011:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 600s
     deploy:
       resources:
         reservations:

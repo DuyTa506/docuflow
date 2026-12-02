@@ -1,8 +1,9 @@
 [Unit]
-Description=DocuFlow backend: llama.cpp docker (:5011) + DeepSeek-OCR-2 vLLM (:8000) + API (:8022). See start.sh and serve_deepseek_ocr.sh.
+Description=DocuFlow backend: llama.cpp docker (:5011) + API (:8022). OCR (:8000) is docuflow-ocr.service. See start.sh.
 Documentation=file://@@DOCUFLOW_ROOT@@/README.md
-After=network-online.target docker.service docuflow-infra.service
-Wants=network-online.target docker.service docuflow-infra.service
+After=network-online.target docker.service docuflow-infra.service docuflow-ocr.service
+# Wants, not Requires: the API stays up while OCR reloads.
+Wants=network-online.target docker.service docuflow-infra.service docuflow-ocr.service
 
 [Service]
 Type=simple
@@ -14,6 +15,8 @@ Environment=CONDA_BASE=@@CONDA_BASE@@
 Environment=PATH=@@CONDA_BASE@@/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Optional: copy .env.example to @@DOCUFLOW_ROOT@@/.env (JWT_SECRET_KEY, VLLM_API_KEY, …)
 EnvironmentFile=-@@DOCUFLOW_ROOT@@/.env
+# vLLM OCR is managed by docuflow-ocr.service; start.sh must not spawn its own.
+Environment=DOCUFLOW_OCR_EXTERNAL=1
 # Set DOCUFLOW_PROD=1 here only after rotating secrets in .env (see config/settings.py).
 # uvicorn --reload is already off under systemd via INVOCATION_ID in start.sh.
 ExecStart=@@DOCUFLOW_ROOT@@/start.sh

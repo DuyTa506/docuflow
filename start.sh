@@ -176,7 +176,10 @@ wait_for_vllm_ocr() {
 
 info "Checking vLLM OCR server on :8000…"
 
-if curl -sf http://localhost:8000/health >/dev/null 2>&1; then
+if [[ "${DOCUFLOW_OCR_EXTERNAL:-0}" == "1" ]]; then
+    ok "vLLM OCR is managed by docuflow-ocr.service — not spawning it here"
+    VLLM_PID=""
+elif curl -sf http://localhost:8000/health >/dev/null 2>&1; then
     ok "vLLM OCR already healthy on :8000 — skipping spawn"
     VLLM_PID=""
 else
@@ -302,6 +305,12 @@ revive_vllm_ocr() {
     unhealthy=0
     return 0
 }
+
+# docuflow-ocr.service restarts OCR itself; this loop would only fight it.
+if [[ "${DOCUFLOW_OCR_EXTERNAL:-0}" == "1" ]]; then
+    wait "$UVICORN_PID"
+    exit $?
+fi
 
 while kill -0 "$UVICORN_PID" 2>/dev/null; do
     sleep "$WATCH_INTERVAL"

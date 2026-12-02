@@ -70,9 +70,10 @@ warn() { echo -e "\033[1;33m[WARN]\033[0m  $*"; }
 echo ""
 echo -e "\033[0;36mDocuFlow stack (systemd, host API) will start on boot:\033[0m"
 echo "  1. docuflow-infra           — postgres, minio, temporal (docker)"
-echo "  2. docuflow-backend         — llama.cpp + vLLM OCR + API :8022"
-echo "  3. docuflow-temporal-worker — digest/translation/stage (Temporal)"
-echo "  4. docuflow-extraction-worker — extraction: Docling + OCR (giữ GPU)"
+echo "  2. docuflow-ocr             — DeepSeek-OCR-2 vLLM :8000 (tự khởi động lại)"
+echo "  3. docuflow-backend         — llama.cpp + API :8022"
+echo "  4. docuflow-temporal-worker — digest/translation/stage (Temporal)"
+echo "  5. docuflow-extraction-worker — extraction: Docling + OCR (giữ GPU)"
 echo "  First boot after power-on may take several minutes while GPU models load."
 echo ""
 
@@ -87,6 +88,7 @@ fi
 echo ""
 
 install_systemd_unit docuflow-infra
+install_systemd_unit docuflow-ocr
 install_systemd_unit docuflow-backend
 install_systemd_unit docuflow-temporal-worker
 # Tách riêng: đây là process duy nhất nạp Docling lên GPU.

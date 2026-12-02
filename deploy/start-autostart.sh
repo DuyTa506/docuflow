@@ -23,7 +23,7 @@ fi
 
 # Prefer host tier if those units exist; else docker stack.
 if [[ -f /etc/systemd/system/docuflow-backend.service ]]; then
-  for unit in docuflow-infra docuflow-backend docuflow-temporal-worker docuflow-extraction-worker; do
+  for unit in docuflow-infra docuflow-ocr docuflow-backend docuflow-temporal-worker docuflow-extraction-worker; do
     need_unit "$unit"
     info "Enabling and starting $unit…"
     sudo systemctl enable "${unit}.service"
