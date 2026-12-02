@@ -36,6 +36,7 @@ from config.settings import settings
 from data.db_models import Task, User
 from data.repositories import DocumentRepository
 from data.repositories.document_repo import delete_document_cascade
+from services.document_review_service import review_fields
 from services.document_service import DocumentService
 from services.export_service import export_service
 from services.pipeline.temporal_client import (
@@ -297,6 +298,7 @@ async def list_documents(
             processing_status=d.processing_status,
             source_language=d.source_language,
             created_at=d.created_at.isoformat() if d.created_at else None,
+            **review_fields(d),
             task_summary=task_summary_map.get(d.id) or None,
         )
         for d in docs
@@ -338,6 +340,7 @@ async def get_document(
         user_id=doc.user_id,
         created_at=doc.created_at.isoformat() if doc.created_at else None,
         updated_at=doc.updated_at.isoformat() if doc.updated_at else None,
+        **review_fields(doc),
     )
 
 

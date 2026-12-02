@@ -17,6 +17,9 @@ def _doc(doc_id="DOC_001", user_id="USR_001"):
     d.file_path = None
     d.created_at = None
     d.updated_at = None
+    d.review_status = "APPROVED"
+    d.sync_status = "SYNCED"
+    d.library_record_id = "LIB-1"
     return d
 
 
@@ -202,6 +205,10 @@ class TestListDocuments:
         assert data["total_pages"] == 1
         assert len(data["items"]) == 1
         assert data["items"][0]["id"] == "DOC_001"
+        # The list shows each document's sign-off and library sync state.
+        assert data["items"][0]["review_status"] == "APPROVED"
+        assert data["items"][0]["sync_status"] == "SYNCED"
+        assert data["items"][0]["library_record_id"] == "LIB-1"
 
     def test_admin_sees_all_docs(self, admin_client):
         mock_doc = _doc()

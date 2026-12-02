@@ -215,6 +215,9 @@ class DocumentDetailResponse(BaseModel):
     user_id: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    review_status: str = "PENDING"
+    sync_status: str = "NOT_SYNCED"
+    library_record_id: Optional[str] = None
 
 
 class DocumentTextResponse(BaseModel):
@@ -388,6 +391,9 @@ class DocumentListItem(BaseModel):
     processing_status: str
     source_language: Optional[str] = None
     created_at: Optional[str] = None
+    review_status: str = "PENDING"
+    sync_status: str = "NOT_SYNCED"
+    library_record_id: Optional[str] = None
     task_summary: Optional[Dict[str, str]] = Field(
         default=None,
         description=(

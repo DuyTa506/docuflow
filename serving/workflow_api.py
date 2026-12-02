@@ -34,6 +34,7 @@ from serving.routers import (
 from serving.routers.analysis_router import router as analysis_router
 from serving.routers.digest_router import router as digest_router
 from serving.routers.integration_router import router as integration_router
+from serving.routers.review_router import router as review_router
 from serving.spa import mount_spa
 
 # ── Create FastAPI app ──────────────────────────────────────────────
@@ -116,6 +117,7 @@ for _router in [
     pipeline_router,
     events_router,
     integration_router,
+    review_router,
 ]:
     workflow_app.include_router(_router)
 
