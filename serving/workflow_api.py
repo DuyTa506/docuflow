@@ -71,6 +71,9 @@ def _cors_origins() -> list[str]:
 # The SPA is served from this origin, so by default no other origin is granted
 # anything. CORS_ALLOW_ORIGINS opts specific origins in.
 
+# Fe-Library's interceptor sends ngrok-skip-browser-warning on every request.
+CORS_ALLOW_HEADERS = ["Authorization", "Content-Type", "X-API-Key", "ngrok-skip-browser-warning"]
+
 _origins = _cors_origins()
 if _origins:
     workflow_app.add_middleware(
@@ -78,7 +81,7 @@ if _origins:
         allow_origins=_origins,
         allow_credentials=_origins != ["*"],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        allow_headers=CORS_ALLOW_HEADERS,
     )
 
 workflow_app.add_middleware(NulByteGuard)
