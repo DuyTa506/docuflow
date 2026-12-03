@@ -178,6 +178,12 @@ class Settings(BaseSettings):
     # Optional base URL for OpenAI-compatible endpoints (e.g. Alibaba DashScope).
     # Leave empty to use the default OpenAI API endpoint.
     ai_openai_base_url: str = Field(default="", env="AI_OPENAI_BASE_URL")
+    # Token ids banned while a digest stage writes Vietnamese (utils/output_script.py);
+    # built per model by scripts/build_foreign_script_token_ids.py, ignored for others.
+    ai_foreign_script_token_ids_file: str = Field(
+        default="config/llm/foreign_script_token_ids.json",
+        env="AI_FOREIGN_SCRIPT_TOKEN_IDS_FILE",
+    )
 
     # ── AI Chunking & Output Language ───────────────────────────────
     ai_model_context_window: int = Field(default=128000, env="AI_MODEL_CONTEXT_WINDOW")

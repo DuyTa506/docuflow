@@ -191,7 +191,7 @@ class TestSummarizeWithGate:
         return svc
 
     @pytest.mark.asyncio
-    async def test_consecutive_auxiliary_nodes_collapse_into_one_entry(self):
+    async def test_auxiliary_nodes_are_left_out_of_the_digest(self):
         nodes = _make_nodes(
             [
                 ("Why Subscribe?", "x" * 50),
@@ -214,17 +214,11 @@ class TestSummarizeWithGate:
             MagicMock(), nodes, task_id=None
         )
 
-        assert len(chapters) == 4
-        assert [c["number"] for c in chapters] == [1, 2, 3, 4]
-        # merged front-matter run keeps every collapsed title, in order
-        assert "Why Subscribe?" in chapters[0]["content"]
-        assert "Customer support" in chapters[0]["content"]
-        # real chapters summarized with their FINAL numbers
-        assert chapters[1]["title_vi"] == "Chapter One"
-        assert chapters[1]["number"] == 2
-        # isolated mid-book fragment collapses alone
-        assert "Downloading the example code" in chapters[2]["content"]
-        assert chapters[3]["title_vi"] == "Chapter Two"
+        # only real chapters, numbered consecutively; no "phụ trợ" entry
+        assert [c["title_vi"] for c in chapters] == ["Chapter One", "Chapter Two"]
+        assert [c["number"] for c in chapters] == [1, 2]
+        assert not any("phụ trợ" in c["content"] for c in chapters)
+        # the dropped nodes are still counted for the quality report
         assert aux_sections == 3
         assert gate_degraded is False
 

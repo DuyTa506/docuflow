@@ -224,3 +224,41 @@ async def test_a_sentence_mentioning_the_summary_is_kept():
     }
 
     assert await compose_document_summary(llm, tree) == "Tóm tắt lại, tài liệu gồm 2 chương."
+
+
+def _nine_chapter_tree():
+    return {
+        "title": "Doc",
+        "children": [
+            {"title": f"Chapter {i}", "summary": f"Tóm tắt chương {i}.", "children": []}
+            for i in range(1, 10)
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_short_abstract_of_a_long_document_is_expanded_once():
+    """Set 2, 2026-12-02: 6 of 11 books came back with 5–7 long sentences against
+    the template's 10–15 — the model grouped chapters, and nothing checked the
+    length afterwards."""
+    short = "Câu một. Câu hai. Câu ba. Câu bốn. Câu năm."
+    longer = " ".join(f"Câu {i}." for i in range(1, 13))
+    llm = _llm()
+    llm.chat_completion = AsyncMock(side_effect=[short, longer])
+
+    result = await compose_document_summary(llm, _nine_chapter_tree())
+
+    assert result == longer
+    assert llm.chat_completion.await_count == 2
+    retry_prompt = llm.chat_completion.await_args.args[0]
+    assert short in retry_prompt
+    assert "Tóm tắt chương 9." in retry_prompt, "the rewrite must stay grounded in the outline"
+
+
+@pytest.mark.asyncio
+async def test_expansion_that_is_not_longer_keeps_the_first_abstract():
+    short = "Câu một. Câu hai. Câu ba."
+    llm = _llm()
+    llm.chat_completion = AsyncMock(side_effect=[short, "Một câu."])
+
+    assert await compose_document_summary(llm, _nine_chapter_tree()) == short

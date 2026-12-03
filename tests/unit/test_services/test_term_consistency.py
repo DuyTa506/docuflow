@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from services.term_consistency import enforce_termbase, safe_revision
+from services.term_consistency import enforce_termbase, fix_stray_script, safe_revision
 
 GLOSSARY = {"Interior Ballistics": "Đạn đạo trong nòng", "Yaw of Repose": "Góc lệch dừng"}
 TEXT = (
@@ -106,6 +106,18 @@ class TestWiredIntoTheDigest:
 
         assert llm.chat_completion.await_count == 0
 
+    @pytest.mark.asyncio
+    async def test_a_glitched_chapter_is_fixed_even_without_a_glossary(self):
+        from services.main_content_service import MainContentService
+
+        fixed = "Bộ nghịch lưu nối song song 2 tụ."
+        llm = _llm(fixed)
+        chapters = [{"number": 1, "content": "Bộ nghịch lưu nối song렬 2 tụ."}]
+
+        await MainContentService()._enforce_terms(llm, chapters, {})
+
+        assert chapters[0]["content"] == fixed
+
 
 class TestTheAbstractGoesThroughThePassToo:
     @pytest.mark.asyncio
@@ -145,3 +157,64 @@ class TestTheAbstractGoesThroughThePassToo:
         assert result == "Tài liệu về Đạn đạo trong nòng (interior ballistics)."
         assert enforce.await_args.args[2] == {"Interior Ballistics": "Đạn đạo trong nòng"}
         _current.set(DomainContext())
+
+
+class TestRepeatsIntroducedByTheRewrite:
+    """Bộ 2, 02-12-2026: «IPT System → Hệ thống truyền tải…» thay «IPT» trong «các hệ
+    thống IPT» thành «các hệ thống Hệ thống truyền tải…»; tương tự «cấu trúc cấu trúc»,
+    «chế độ Chế độ» ở hai sách khác."""
+
+    @pytest.mark.asyncio
+    async def test_a_phrase_doubled_by_the_term_swap_is_collapsed(self):
+        text = "Thiết kế cho các hệ thống IPT tần số cao gồm 3 bộ phát và 2 bộ thu."
+        reply = "Thiết kế cho các hệ thống Hệ thống IPT tần số cao gồm 3 bộ phát và 2 bộ thu."
+
+        result = await enforce_termbase(_llm(reply), text, {"IPT": "Hệ thống IPT"})
+
+        assert result == "Thiết kế cho các hệ thống IPT tần số cao gồm 3 bộ phát và 2 bộ thu."
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_already_in_the_source_text_is_kept(self):
+        text = "Dòng điện dần dần tăng trong mạch IPT, đạt 5 A."
+        reply = "Dòng điện dần dần tăng trong mạch truyền tải IPT, đạt 5 A."
+
+        result = await enforce_termbase(_llm(reply), text, {"IPT": "truyền tải IPT"})
+
+        assert "dần dần" in result
+
+
+class TestStrayScript:
+    """Bộ 2: Gemma viết «điện압», «song렬», «khắc복» — chữ Hàn dính vào âm Hán-Việt."""
+
+    @pytest.mark.asyncio
+    async def test_glued_foreign_characters_are_rewritten(self):
+        text = "Bộ biến đổi boost với chuyển mạch điện압 bằng 0 và kết nối song렬 2 tụ."
+        fixed = "Bộ biến đổi boost với chuyển mạch điện áp bằng 0 và kết nối song song 2 tụ."
+        llm = _llm(fixed)
+
+        assert await fix_stray_script(llm, text) == fixed
+        prompt = llm.chat_completion.await_args.args[0]
+        assert "điện압" in prompt and "song렬" in prompt
+
+    @pytest.mark.asyncio
+    async def test_clean_text_makes_no_call(self):
+        llm = _llm("x")
+        text = "Bộ biến đổi boost với 2 tụ."
+
+        assert await fix_stray_script(llm, text) == text
+        llm.chat_completion.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_standalone_source_script_is_not_a_glitch(self):
+        """A Chinese source term quoted on its own is legitimate."""
+        llm = _llm("x")
+        text = "Thuật ngữ điện tử công suất (电力电子) được dùng 3 lần."
+
+        assert await fix_stray_script(llm, text) == text
+        llm.chat_completion.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_still_has_the_glitch_keeps_the_text(self):
+        text = "Mạch dùng điện압 12 V."
+
+        assert await fix_stray_script(_llm("Mạch dùng điện압 cao 12 V."), text) == text

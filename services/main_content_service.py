@@ -21,9 +21,8 @@ from services.domain_context import (
     use_domain_context,
 )
 from services.task_manager import task_manager
-from services.term_consistency import enforce_termbase
+from services.term_consistency import enforce_termbase, fix_stray_script
 from utils.chapter_numbering import (
-    AUX_TITLE_ORIGINAL,
     LEADING_NUMBER_RE,
     split_numbered_heading,
 )
@@ -424,9 +423,8 @@ class MainContentService(BaseTaskService):
         doc_kind: str = BOOK,
         main_content_id: Optional[str] = None,
     ) -> tuple[List[dict], int, int, int, bool]:
-        """Classify nodes once, collapse *consecutive* auxiliary nodes into a
-        single digest entry listing their titles, then summarize the
-        substantive chapters as before (with their final numbering).
+        """Classify nodes once, leave auxiliary nodes out of §2.2, then
+        summarize the substantive chapters numbered 1..n in reading order.
 
         Returns (chapters, degraded_count, raw_passthrough_count,
         auxiliary_sections, gate_degraded).
@@ -438,61 +436,30 @@ class MainContentService(BaseTaskService):
             self._progress(task_id, 12, "Đang phân loại các mục")
             labels, gate_degraded = await self._classify_nodes(llm, nodes)
 
-        # Ordered plan: substantive items keep their own slot; a run of
-        # consecutive auxiliary nodes shares one slot.
-        plan: List[tuple] = []  # ("chapter", item) | ("aux", [titles])
+        to_summarize = []
+        auxiliary_sections = 0
         for item in nodes:
             # A unit whose title declares `Глава N` / `Приложение X` is structure
             # the author stated, not noise to be judged. The gate exists to drop
             # UNNUMBERED matter (publisher adverts, TOC fragments, copyright
             # pages); letting it overrule an authored chapter number turned
-            # «Глава 9. Библиография» into "Các mục phụ trợ" on one run and left
+            # «Глава 9. Библиография» into an auxiliary entry on one run and left
             # it alone on the next.
             numbered = split_numbered_heading(item["node"].get("title"))[0] is not None
             if not numbered and labels.get(item["number"]) in GATE_AUX_LABELS:
-                title = (item["node"].get("title") or "").strip() or f"Mục {item['number']}"
-                if plan and plan[-1][0] == "aux":
-                    plan[-1][1].append(title)
-                else:
-                    plan.append(("aux", [title]))
+                # Dropped, not listed: an entry saying "nothing to summarize
+                # here" gives the reader no information.
+                auxiliary_sections += 1
             else:
-                plan.append(("chapter", item))
+                to_summarize.append({"node": item["node"], "number": len(to_summarize) + 1})
 
-        to_summarize = []
-        for final_number, (kind, payload) in enumerate(plan, start=1):
-            if kind == "chapter":
-                to_summarize.append({"node": payload["node"], "number": final_number})
-
-        summarized, degraded_count, raw_count = await self._summarize_chapters(
+        chapters, degraded_count, raw_count = await self._summarize_chapters(
             llm,
             to_summarize,
             task_id,
             doc_kind=doc_kind,
             main_content_id=main_content_id,
         )
-
-        chapters: List[dict] = []
-        auxiliary_sections = 0
-        summarized_iter = iter(summarized)
-        for final_number, (kind, payload) in enumerate(plan, start=1):
-            if kind == "chapter":
-                chapters.append(next(summarized_iter))
-            else:
-                auxiliary_sections += len(payload)
-                chapters.append(
-                    {
-                        "number": final_number,
-                        "title_vi": "Các mục phụ trợ",
-                        "title_original": AUX_TITLE_ORIGINAL,
-                        "content": (
-                            "Gồm các mục: "
-                            + "; ".join(payload)
-                            + ". Đây là các phần phụ trợ của tài liệu (bản quyền, "
-                            "giới thiệu, mục lục, đề mục không có nội dung riêng), "
-                            "không chứa nội dung chuyên môn để tóm tắt."
-                        ),
-                    }
-                )
 
         self._progress(task_id, 92, "Đang dịch tiêu đề chương")
         await self._translate_titles(llm, chapters)
@@ -649,13 +616,16 @@ class MainContentService(BaseTaskService):
         )
 
     async def _enforce_terms(self, llm, chapters: List[dict], glossary: dict) -> None:
-        """Make each entry word the document's terms as the termbase says. Mutates in place."""
-        if not glossary:
-            return
+        """Clean stray-script glitches, then word each entry's terms as the termbase says.
+
+        Mutates in place.
+        """
         from services.translators._parallel import run_parallel
 
         async def fix(_idx: int, chapter: dict) -> None:
-            chapter["content"] = await enforce_termbase(llm, chapter["content"], glossary)
+            chapter["content"] = await fix_stray_script(llm, chapter["content"])
+            if glossary:
+                chapter["content"] = await enforce_termbase(llm, chapter["content"], glossary)
 
         await run_parallel(
             chapters,

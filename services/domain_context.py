@@ -13,6 +13,7 @@ from typing import Any, Dict
 from data.database import get_db_manager
 from utils.domain_profile import domain_clause, termbase_glossary
 from utils.glossary import glossary_clause
+from utils.output_script import set_vietnamese_output
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ PROMPT_MAX_TERMS = 40
 class DomainContext:
     profile: Dict[str, Any] = field(default_factory=dict)
     termbase: Dict[str, Any] = field(default_factory=dict)
+    source_language: str = ""
 
     def clause(self, text: str = "") -> str:
         """Domain line plus the termbase entries that occur in ``text`` (all of them if no text)."""
@@ -41,7 +43,9 @@ def load_domain_context(document_id: str) -> DomainContext:
             row = db.query(Document).filter(Document.id == document_id).first()
             if row is None:
                 return DomainContext()
-            return DomainContext(row.domain_profile or {}, row.termbase or {})
+            return DomainContext(
+                row.domain_profile or {}, row.termbase or {}, row.source_language or ""
+            )
     except Exception as exc:  # the profile only improves wording; never block a stage on it
         logger.warning("domain context unavailable for %s: %s", document_id, exc)
         return DomainContext()
@@ -54,9 +58,14 @@ _current: ContextVar[DomainContext] = ContextVar("domain_context", default=Domai
 
 
 def use_domain_context(document_id: str) -> DomainContext:
-    """Load the document's context and make it current for this task."""
+    """Load the document's context and make it current for this task.
+
+    Every caller is a stage that writes Vietnamese, so this also turns on the
+    foreign-script token ban (unless the document itself is zh/ja/ko/th).
+    """
     ctx = load_domain_context(document_id)
     _current.set(ctx)
+    set_vietnamese_output(ctx.source_language)
     return ctx
 
 
