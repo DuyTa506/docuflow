@@ -104,7 +104,7 @@ Renderer details (tables, images, inline math): `utils/markdown_docx.py`.
 - **PostgreSQL:** metadata, structure, tasks, searchable text
 - **MinIO:** originals, page/crop images, large blobs via `*_key` columns
 - **Local:** `UPLOAD_DIR/<doc_id>/` via `services/storage_service.py`
-- **HDD archive:** cache (pages/crops/export_bg/exports/translation unit cache) idle for `CACHE_ARCHIVE_DAYS` moves to `CACHE_ARCHIVE_DIR/<doc>.tar.gz` nightly (`scripts/archive_cache.py`, `docuflow-cache-archive.timer` 03:30); a miss in `ObjectStorage.exists/get_bytes` restores the document (`services/cache_archive.py`)
+- **HDD archive:** a document untouched for `CACHE_ARCHIVE_DAYS` has everything but text/tree (original, pages, crops, export_bg, exports, translation files) moved to `CACHE_ARCHIVE_DIR/<doc>.tar.gz` nightly (`scripts/archive_cache.py`, `docuflow-cache-archive.timer` 03:30). `ObjectStorage` restores the whole document on a read miss and before a delete (`services/cache_archive.py`) — always go through `ObjectStorage`, never the MinIO client directly
 
 Helpers: `utils/storage_keys.py`, `utils/content_storage.py`, `utils/text_assembly.py`, `utils/tree_payload.py`. Migrations: `scripts/migrate_*.py`, `alembic upgrade head`.
 

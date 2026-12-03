@@ -1,8 +1,9 @@
-"""Cache objects idle for CACHE_ARCHIVE_DAYS move to a .tar.gz on the HDD and come back
-on first read.
+"""Document files idle for CACHE_ARCHIVE_DAYS move to a .tar.gz on the HDD and come
+back on first read.
 
-NVMe holds ~1 MB of page images, crops, export backgrounds and built exports per page;
-originals, text and trees stay. A miss on an archived document's cache key restores
+NVMe (238 GB) held ~300 MB per book: original, page images, crops, export backgrounds,
+built exports, translation files. All of it moves; only text and trees (a few MB,
+read by search and the digest) stay. A miss on an archived document's key restores
 the whole document before the read goes on, so no reader has to know.
 """
 
@@ -13,7 +14,7 @@ import pytest
 from services import cache_archive
 from services.cache_archive import (
     archive_document,
-    cache_doc_id,
+    archived_doc_id,
     restore_document,
     restore_for_key,
     stale_documents,
@@ -57,8 +58,7 @@ DOC = {
     "documents/DOC_1/exports/ocr_spatial.docx": b"export",
     "documents/DOC_1/translations/TR_1/cache/ab.json": b"unit",
 }
-CACHE = {k for k in DOC if "/pages/" in k or "/crops/" in k or "/export_bg/" in k
-         or "/exports/" in k or "/TR_1/" in k}
+CACHE = {k for k in DOC if "/content/" not in k and "/tree/" not in k}
 
 
 @pytest.fixture
@@ -69,12 +69,12 @@ def archive_dir(tmp_path, monkeypatch):
 
 class TestWhatCounts:
     @pytest.mark.parametrize("key", sorted(CACHE))
-    def test_cache_keys(self, key):
-        assert cache_doc_id(key) == "DOC_1"
+    def test_files_that_move(self, key):
+        assert archived_doc_id(key) == "DOC_1"
 
     @pytest.mark.parametrize("key", sorted(set(DOC) - CACHE))
-    def test_originals_text_trees_and_translation_files_stay(self, key):
-        assert cache_doc_id(key) is None
+    def test_text_and_trees_stay(self, key):
+        assert archived_doc_id(key) is None
 
 
 class TestArchiveAndRestore:
@@ -115,7 +115,7 @@ class TestArchiveAndRestore:
         assert storage.objects == {**DOC, "documents/DOC_1/exports/new.pdf": b"new"}
 
     def test_nothing_to_archive_writes_no_file(self, archive_dir):
-        storage = FakeStorage({"documents/DOC_1/original/book.pdf": b"x"})
+        storage = FakeStorage({"documents/DOC_1/content/normalized.md": b"x"})
 
         assert archive_document(storage, "DOC_1") == 0
         assert not list(archive_dir.iterdir())
@@ -136,24 +136,109 @@ class TestRestoreOnMiss:
         monkeypatch.setattr(cache_archive.settings, "cache_archive_dir", "")
         assert restore_for_key(FakeStorage(), "documents/DOC_1/pages/0001.jpg") is False
 
-    def test_object_storage_exists_restores_then_answers(self, monkeypatch):
+
+
+class _Response:
+    def __init__(self, data):
+        self._data, self._pos = data, 0
+
+    def read(self, n=-1):
+        end = len(self._data) if n is None or n < 0 else self._pos + n
+        chunk, self._pos = self._data[self._pos:end], min(end, len(self._data))
+        return chunk
+
+    def close(self):
+        pass
+
+    def release_conn(self):
+        pass
+
+
+class _Client:
+    """A MinIO client on a dict."""
+
+    def __init__(self, objects):
+        self.objects = dict(objects)
+
+    def _need(self, key):
         from minio.error import S3Error
 
-        from services.object_storage import ObjectStorage
+        if key not in self.objects:
+            raise S3Error("NoSuchKey", "missing", key, "r", "h", None)
 
-        present = set()
+    def stat_object(self, bucket, key):
+        self._need(key)
+        return type("Stat", (), {"size": len(self.objects[key])})()
 
-        class Client:
-            def stat_object(self, bucket, key):
-                if key not in present:
-                    raise S3Error("NoSuchKey", "missing", key, "r", "h", None)
+    def get_object(self, bucket, key, **kwargs):
+        self._need(key)
+        return _Response(self.objects[key])
 
-        storage = ObjectStorage.__new__(ObjectStorage)
-        storage._client, storage.bucket = Client(), "b"
-        key = "documents/DOC_1/pages/0001.jpg"
-        monkeypatch.setattr(cache_archive, "restore_for_key", lambda s, k: present.add(k) or True)
+    def put_object(self, bucket, key, stream, length, content_type=None):
+        self.objects[key] = stream.read()
 
-        assert storage.exists(key) is True
+    def remove_object(self, bucket, key):
+        self.objects.pop(key, None)
+
+    def list_objects(self, bucket, prefix="", recursive=True):
+        return [
+            type("Obj", (), {"object_name": k, "last_modified": NOW})()
+            for k in sorted(self.objects)
+            if k.startswith(prefix)
+        ]
+
+
+@pytest.fixture
+def archived(archive_dir):
+    """A real ObjectStorage (fake client) whose DOC_1 has been archived."""
+    from services.object_storage import ObjectStorage
+
+    storage = ObjectStorage.__new__(ObjectStorage)
+    storage._client, storage.bucket = _Client(DOC), "b"
+    assert archive_document(storage, "DOC_1") == len(CACHE)
+    assert set(storage._client.objects) == set(DOC) - CACHE
+    return storage
+
+
+class TestObjectStorageHidesTheArchive:
+    ORIGINAL = "documents/DOC_1/original/book.pdf"
+    EXPORT = "documents/DOC_1/exports/ocr_spatial.docx"
+
+    def test_exists(self, archived):
+        assert archived.exists(self.ORIGINAL) is True
+        assert archived.exists("documents/DOC_1/exports/never_built.pdf") is False
+
+    def test_get_bytes(self, archived):
+        assert archived.get_bytes(self.ORIGINAL) == b"%PDF original"
+
+    def test_stat_size(self, archived):
+        assert archived.stat_size(self.ORIGINAL) == len(b"%PDF original")
+
+    def test_streams(self, archived, archive_dir):
+        assert b"".join(archived.iter_stream(self.ORIGINAL)) == b"%PDF original"
+        archive_document(archived, "DOC_1")
+        assert archived.get_stream(self.ORIGINAL).read() == b"%PDF original"
+
+    def test_a_deleted_export_does_not_come_back_from_the_archive(self, archived):
+        """Text upload on an archived book invalidates its exports: the archived copy
+        must go too, or the next download serves the export of the old text."""
+        archived.delete(self.EXPORT)
+
+        assert archived.exists(self.EXPORT) is False
+        assert archived.exists(self.ORIGINAL) is True
+
+    def test_a_deleted_prefix_does_not_come_back_either(self, archived):
+        archived.delete_prefix("documents/DOC_1/exports/")
+
+        assert archived.exists(self.EXPORT) is False
+        assert archived.exists("documents/DOC_1/pages/0001.jpg") is True
+
+    def test_deleting_the_document_drops_its_archive(self, archived, archive_dir):
+        """Ids get reused: a leftover archive would restore into the next DOC_1."""
+        archived.delete_prefix("documents/DOC_1/")
+
+        assert not list(archive_dir.glob("DOC_1*"))
+        assert archived.list_keys("documents/DOC_1/") == []
 
 
 class TestWhichDocumentsAreStale:
@@ -165,7 +250,7 @@ class TestWhichDocumentsAreStale:
             ("documents/DOC_2/pages/0001.jpg", old),
             ("documents/DOC_2/exports/a.pdf", new),  # touched today
             ("documents/DOC_3/pages/0001.jpg", old),  # task running
-            ("documents/DOC_4/original/x.pdf", old),  # no cache at all
+            ("documents/DOC_4/content/normalized.md", old),  # nothing that moves
         ]
 
         stale = stale_documents(objects, cutoff=NOW - timedelta(days=3), busy={"DOC_3"})

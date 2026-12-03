@@ -1,7 +1,7 @@
-"""Move idle document cache from MinIO to CACHE_ARCHIVE_DIR (services/cache_archive.py).
+"""Move idle documents' files from MinIO to CACHE_ARCHIVE_DIR (services/cache_archive.py).
 
 Run nightly by deploy/docuflow-cache-archive.timer. A document qualifies when none of
-its cache objects changed for CACHE_ARCHIVE_DAYS and no task of it is PENDING/RUNNING.
+its files changed for CACHE_ARCHIVE_DAYS and no task of it is PENDING/RUNNING.
 
     python scripts/archive_cache.py            # archive what qualifies
     python scripts/archive_cache.py --dry-run  # only list it
@@ -18,7 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from config.settings import settings  # noqa: E402
 from data.database import session_scope  # noqa: E402
 from data.db_models import Task  # noqa: E402
-from services.cache_archive import archive_document, restore_document, stale_documents  # noqa: E402
+from services.cache_archive import (  # noqa: E402
+    archive_document,
+    restore_document,
+    stale_documents,
+)
 from services.object_storage import get_object_storage  # noqa: E402
 
 
