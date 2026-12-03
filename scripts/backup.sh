@@ -2,16 +2,20 @@
 # Off-host-capable backup: PostgreSQL dump + MinIO prefix copy + checksums.
 #
 # Usage:
-#   bash scripts/backup.sh [DEST_DIR]
+#   bash scripts/backup.sh [BACKUP_ROOT]
 #
-# Default DEST_DIR is ./backups/YYYYMMDD_HHMMSS. Copy that directory off the
-# GPU host (NAS, second disk, another LAN machine) — a backup that lives only
-# on the same disk as postgres_data is not a backup.
+# Writes BACKUP_ROOT/YYYYMMDD_HHMMSS (default root ./backups) and keeps the
+# newest BACKUP_KEEP (default 7) such directories. Copy them off the GPU host
+# (NAS, second disk, another LAN machine) — a backup that lives only on the
+# same disk as postgres_data is not a backup.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STAMP="$(date +%Y%m%d_%H%M%S)"
-DEST="${1:-$ROOT/backups/$STAMP}"
+# The systemd unit passes the backups root; writing straight into it overwrote
+# one postgres.sql every night and left no history.
+BACKUP_ROOT="${1:-$ROOT/backups}"
+DEST="$BACKUP_ROOT/$STAMP"
 mkdir -p "$DEST"
 
 if [[ -f "$ROOT/.env" ]]; then
@@ -31,12 +35,21 @@ else
   exit 1
 fi
 
-python "$ROOT/scripts/backup_minio.py" "$DEST/minio"
+# systemd has no `python` on PATH (the 12-01..12-03 runs died here).
+PYTHON="$ROOT/.venv/bin/python"
+[[ -x "$PYTHON" ]] || PYTHON="$(command -v python3)"
+"$PYTHON" "$ROOT/scripts/backup_minio.py" "$DEST/minio"
 
 (
   cd "$DEST"
   find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 )
+
+# Keep the newest BACKUP_KEEP stamped directories; touch nothing else in the root.
+find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
+  -regex '.*/[0-9]{8}_[0-9]{6}' -printf '%f\n' | sort -r |
+  tail -n +"$(( ${BACKUP_KEEP:-7} + 1 ))" |
+  while read -r old; do rm -rf -- "${BACKUP_ROOT:?}/$old"; done
 
 echo "Backup complete: $DEST"
 echo "Copy this directory off-host, then: bash scripts/restore.sh $DEST"
