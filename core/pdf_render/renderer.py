@@ -259,6 +259,26 @@ def _write_visible(
     _write_fitted_lines(page, rect, fitted, fontfile, font, visible=True, align=align)
 
 
+def _save_pdf_bytes(doc) -> bytes:
+    """Serialize with object dedup, but never hand back an unreadable file.
+
+    garbage=4 (not 3) deduplicates: page-by-page copying embeds the same font
+    programs again per page — 8.6 MB for a 1.6 MB source. On some sources
+    MuPDF 1.27's dedup leaves references to objects it dropped ("source
+    object number out of range" on the next read), so the result is read back
+    and, if broken, saved again with plain garbage collection.
+    """
+    import fitz
+
+    data = doc.tobytes(deflate=True, garbage=4, use_objstms=1)
+    try:
+        fitz.open().insert_pdf(fitz.open(stream=data, filetype="pdf"))
+        return data
+    except RuntimeError as exc:
+        logger.warning("Deduplicated PDF save is unreadable (%s); saving without dedup", exc)
+    return doc.tobytes(deflate=True, garbage=3, use_objstms=1)
+
+
 def _copy_page(src_doc, page_index: int, dest_doc):
     dest_doc.insert_pdf(src_doc, from_page=page_index, to_page=page_index)
 
@@ -635,7 +655,7 @@ def _render_pages_batch(
             )
             issues.extend(page_issues)
             continuations += cont
-        frag = dest.tobytes(deflate=True, garbage=4, use_objstms=1)
+        frag = _save_pdf_bytes(dest)
     finally:
         dest.close()
         if src is not None:
@@ -781,9 +801,7 @@ def render_document_pdf(
             dest.subset_fonts(fallback=True)
         except Exception:
             logger.debug("Font subset skipped", exc_info=True)
-        # garbage=4 (not 3) also deduplicates: page-by-page copying embeds the
-        # same font programs again per page — 8.6 MB for a 1.6 MB source.
-        pdf_bytes = dest.tobytes(deflate=True, garbage=4, use_objstms=1)
+        pdf_bytes = _save_pdf_bytes(dest)
     finally:
         dest.close()
 
