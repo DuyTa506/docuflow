@@ -15,6 +15,8 @@ from typing import Generator
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from config.settings import settings
+
 from .db_models import Base
 
 # Default database path (can be overridden via environment variable)
@@ -23,10 +25,10 @@ DEFAULT_DB_PATH = os.path.join(
     "document_store.db",
 )
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg2://docuflow:docuflow@localhost:5433/docuflow",
-)
+# From settings, not os.getenv: only systemd exports the .env into the
+# environment, so scripts and tests run by hand used to fall back to the
+# default credentials.
+DATABASE_URL = settings.database_url
 
 
 # Additive column migrations applied idempotently on startup.
