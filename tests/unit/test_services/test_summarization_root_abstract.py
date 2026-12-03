@@ -262,3 +262,27 @@ async def test_expansion_that_is_not_longer_keeps_the_first_abstract():
     llm.chat_completion = AsyncMock(side_effect=[short, "Một câu."])
 
     assert await compose_document_summary(llm, _nine_chapter_tree()) == short
+
+
+@pytest.mark.asyncio
+async def test_chapter_count_comes_from_the_chapter_units_not_the_top_level(monkeypatch):
+    """0471208140: 8 chapters under 3 top-level nodes ("1", "Introduction…",
+    "References") — counting top-level entries skipped the expansion."""
+    import services.summarization_service as svc
+
+    units = [{"chapter_ordinal": i, "title": f"Chapter {i}"} for i in range(1, 9)]
+    monkeypatch.setattr(svc, "_chapter_units", lambda tree, kind: units)
+    monkeypatch.setattr(svc, "chapter_outline", lambda u: "outline of 8 chapters")
+    tree = {
+        "title": "Doc",
+        "children": [
+            {"title": t, "summary": f"Tóm tắt {t}.", "children": []}
+            for t in ("1", "Introduction", "References")
+        ],
+    }
+    short = "Câu một. Câu hai. Câu ba."
+    longer = " ".join(f"Câu {i}." for i in range(1, 12))
+    llm = _llm()
+    llm.chat_completion = AsyncMock(side_effect=[short, longer])
+
+    assert await compose_document_summary(llm, tree) == longer

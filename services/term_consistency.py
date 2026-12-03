@@ -15,8 +15,10 @@ logger = logging.getLogger(__name__)
 # The rewrite may differ in length by this much: a term swap changes a few words.
 _LENGTH_RATIO = (0.85, 1.15)
 
-# A phrase of 1–4 words written twice in a row ("hệ thống Hệ thống").
-_REPEAT_RE = re.compile(r"\b(\w+(?:\s+\w+){0,3})\s+\1\b", re.IGNORECASE)
+# A 2–4 word phrase followed by itself capitalised: a term pasted after its own
+# head ("hai chế độ Chế độ dẫn gián đoạn"). Single syllables are left alone —
+# "kết nối nối tiếp", "Khoa Khoa học" are compound boundaries, not echoes.
+_ECHO_RE = re.compile(r"\b([^\W\d_][\w]*(?:\s+\w+){1,3})\s+(\1)\b", re.IGNORECASE)
 
 _WORD_RE = re.compile(r"[^\s.,;:!?()\[\]\"'«»]+")
 _FOREIGN_RE = re.compile(r"[\u0e00-\u0e7f\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
@@ -33,14 +35,14 @@ def _mixed_script_words(text: str) -> list:
     ]
 
 
-def _drop_new_repeats(original: str, revised: str) -> str:
-    """Collapse a doubled phrase the rewrite introduced; keep repeats the original had."""
-    folded = original.casefold()
+def collapse_term_echo(text: str) -> str:
+    """Drop the capitalised copy in "hệ thống Hệ thống truyền tải"."""
 
-    def keep_first(m: re.Match) -> str:
-        return m.group(0) if m.group(0).casefold() in folded else m.group(1)
+    def fix(m: re.Match) -> str:
+        first, second = m.group(1), m.group(2)
+        return first if first[0].islower() and second[0].isupper() else m.group(0)
 
-    return _REPEAT_RE.sub(keep_first, revised)
+    return _ECHO_RE.sub(fix, text or "")
 
 
 def safe_revision(original: str, revised: str) -> bool:
@@ -87,7 +89,7 @@ async def enforce_termbase(llm, text: str, glossary: Dict[str, str]) -> str:
     if not safe_revision(text, revised):
         logger.warning("Term consistency pass changed more than wording — keeping the text")
         return text
-    return _drop_new_repeats(text, revised)
+    return collapse_term_echo(revised)
 
 
 async def fix_stray_script(llm, text: str) -> str:

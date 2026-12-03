@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from services.term_consistency import enforce_termbase, fix_stray_script, safe_revision
+from services.term_consistency import (
+    collapse_term_echo,
+    enforce_termbase,
+    fix_stray_script,
+    safe_revision,
+)
 
 GLOSSARY = {"Interior Ballistics": "Đạn đạo trong nòng", "Yaw of Repose": "Góc lệch dừng"}
 TEXT = (
@@ -218,3 +223,31 @@ class TestStrayScript:
         text = "Mạch dùng điện압 12 V."
 
         assert await fix_stray_script(_llm("Mạch dùng điện압 cao 12 V."), text) == text
+
+
+class TestTermEcho:
+    """A term pasted right after its own lowercase head: «hai chế độ Chế độ dẫn gián
+    đoạn» (slyu036a, written that way by the model itself, not the termbase pass)."""
+
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("trong hai chế độ Chế độ dẫn gián đoạn", "trong hai chế độ dẫn gián đoạn"),
+            ("cho các hệ thống Hệ thống truyền tải", "cho các hệ thống truyền tải"),
+        ],
+    )
+    def test_the_echo_is_collapsed(self, text, expected):
+        assert collapse_term_echo(text) == expected
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "để tái cấu trúc cấu trúc mạch",  # tái cấu trúc + cấu trúc mạch
+            "kết nối nối tiếp hai tụ",  # kết nối + nối tiếp
+            "thuộc Khoa Khoa học và Kỹ thuật",
+            "do ứng ứng suất nhiệt",
+            "dòng điện dần dần tăng",
+        ],
+    )
+    def test_compound_boundaries_are_left_alone(self, text):
+        assert collapse_term_echo(text) == text

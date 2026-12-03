@@ -20,7 +20,7 @@ from data.db_models import Summary
 from services.base_service import BaseTaskService
 from services.domain_context import current_domain_clause, current_glossary, use_domain_context
 from services.task_manager import task_manager
-from services.term_consistency import enforce_termbase, fix_stray_script
+from services.term_consistency import collapse_term_echo, enforce_termbase, fix_stray_script
 from utils.doc_kind import BOOK, PROCEEDINGS, resolve_doc_kind
 from utils.tree_payload import get_tree_payload
 
@@ -941,12 +941,12 @@ async def compose_document_summary(llm, tree_data: dict, doc_kind: str = BOOK) -
             await llm.chat_completion(prompt, max_tokens=settings.ai_output_reserve_tokens)
         ).strip()
         composed = _ECHOED_HEADING_RE.sub("", composed, count=1).strip()
-        if len(entries) >= ABSTRACT_EXPAND_MIN_ENTRIES:
+        if max(len(units), len(entries)) >= ABSTRACT_EXPAND_MIN_ENTRIES:
             composed = await _expand_short_abstract(
                 llm, composed, outline, lang_clause, kind_clause
             )
         composed = await fix_stray_script(llm, composed)
-        composed = await enforce_termbase(llm, composed, current_glossary())
+        composed = collapse_term_echo(await enforce_termbase(llm, composed, current_glossary()))
     except Exception as exc:
         logger.warning("Document abstract composition failed (%s) — using node summaries", exc)
         composed = ""

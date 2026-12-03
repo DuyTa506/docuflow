@@ -21,7 +21,7 @@ from services.domain_context import (
     use_domain_context,
 )
 from services.task_manager import task_manager
-from services.term_consistency import enforce_termbase, fix_stray_script
+from services.term_consistency import collapse_term_echo, enforce_termbase, fix_stray_script
 from utils.chapter_numbering import (
     LEADING_NUMBER_RE,
     split_numbered_heading,
@@ -626,6 +626,7 @@ class MainContentService(BaseTaskService):
             chapter["content"] = await fix_stray_script(llm, chapter["content"])
             if glossary:
                 chapter["content"] = await enforce_termbase(llm, chapter["content"], glossary)
+            chapter["content"] = collapse_term_echo(chapter["content"])
 
         await run_parallel(
             chapters,
