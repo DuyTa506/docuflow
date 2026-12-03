@@ -39,15 +39,24 @@ from serving.spa import mount_spa
 
 # ── Create FastAPI app ──────────────────────────────────────────────
 
-_prod = os.environ.get("DOCUFLOW_PROD", "").strip().lower() in ("1", "true", "yes")
+def _flag(env, name: str) -> bool:
+    return env.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def _api_docs_enabled(env=os.environ) -> bool:
+    """Swagger is off in production; DOCUFLOW_API_DOCS=1 turns it back on."""
+    return not _flag(env, "DOCUFLOW_PROD") or _flag(env, "DOCUFLOW_API_DOCS")
+
+
+_docs = _api_docs_enabled()
 
 workflow_app = FastAPI(
     title="DocuFlow API",
     description="OCR processing + library management AI services",
     version="2.0.0",
-    docs_url=None if _prod else "/docs",
-    redoc_url=None if _prod else "/redoc",
-    openapi_url=None if _prod else "/openapi.json",
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
 )
 
 
