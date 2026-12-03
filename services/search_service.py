@@ -18,6 +18,7 @@ from data.db_models import (
     Task,
     Translation,
 )
+from utils.digest_format import document_display_title
 
 
 class SearchService:
@@ -180,6 +181,7 @@ class SearchService:
                 {
                     "id": d.id,
                     "title": d.title,
+                    "display_title": document_display_title(d),
                     "original_filename": d.original_filename,
                     "format": d.format,
                     "total_pages": d.total_pages,

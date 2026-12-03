@@ -389,6 +389,13 @@ def is_chapter_schema(details: dict | None) -> bool:
     return isinstance(chapters, list) and len(chapters) > 0
 
 
+def document_display_title(doc) -> str:
+    """The book's own title once the digest has read it, else the filename stem."""
+    bib = doc.bibliographic_metadata
+    title = bib.get("title_display") if isinstance(bib, dict) else None
+    return str(title).strip() if title and str(title).strip() else (doc.title or "")
+
+
 def bibliographic_defaults(title: str = "", pages: str | int | None = None) -> dict:
     return {
         "title_display": title or "",

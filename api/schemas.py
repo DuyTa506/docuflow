@@ -206,6 +206,10 @@ class DocumentUploadResponse(BaseModel):
 class DocumentDetailResponse(BaseModel):
     id: str
     title: str
+    display_title: Optional[str] = Field(
+        default=None,
+        description="Book title from the digest («Gốc (Việt)»); the filename stem until then",
+    )
     original_filename: Optional[str] = None
     source_language: Optional[str] = None
     format: Optional[str] = None
@@ -385,6 +389,10 @@ class DocumentListItem(BaseModel):
 
     id: str
     title: str
+    display_title: Optional[str] = Field(
+        default=None,
+        description="Book title from the digest («Gốc (Việt)»); the filename stem until then",
+    )
     original_filename: Optional[str] = None
     format: Optional[str] = None
     total_pages: int

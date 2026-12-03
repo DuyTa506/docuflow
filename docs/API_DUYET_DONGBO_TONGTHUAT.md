@@ -14,12 +14,24 @@ Quyền: chủ tài liệu hoặc ADMIN; tài liệu của người khác trả 
 | Sửa các trường tổng thuật | `PATCH` | `/documents/{id}/digest` |
 | Xem tổng thuật (đã có) | `POST` | `/documents/{id}/digest` |
 
-Danh sách (`GET /documents`) và chi tiết (`GET /documents/{id}`) tài liệu nay có
-thêm 3 trường để hiển thị cột trạng thái:
+Danh sách (`GET /documents`), chi tiết (`GET /documents/{id}`) và tìm kiếm
+(`GET /search`) nay có thêm các trường sau:
 
 ```json
-{ "review_status": "PENDING", "sync_status": "NOT_SYNCED", "library_record_id": null }
+{
+  "display_title": "Engineer's Guide to Power Topologies (Hướng dẫn kỹ sư về các cấu trúc mạch công suất)",
+  "review_status": "PENDING",
+  "sync_status": "NOT_SYNCED",
+  "library_record_id": null
+}
 ```
+
+- `display_title`: **tên sách** do tổng thuật đọc từ tài liệu, dạng «Tên gốc (Tên
+  tiếng Việt)». FE hiển thị trường này thay cho `title`. Trước khi tổng thuật chạy
+  xong (hoặc nếu tài liệu không đọc được tên), nó bằng `title`.
+- `title` giữ nguyên như cũ: tên file bỏ đuôi (vd. `slyu036a`).
+- Sửa tên sách: `PATCH .../digest` với `{"bibliographic": {"title_display": "..."}}`;
+  danh sách cập nhật theo ngay.
 
 ## Trạng thái
 

@@ -43,6 +43,7 @@ from services.pipeline.temporal_client import (
     cancel_extraction_workflow,
     terminate_document_workflows,
 )
+from utils.digest_format import document_display_title
 from utils.file_download import build_bytes_file_response, build_stored_file_response
 from utils.file_upload import extract_text_from_upload
 from utils.upload_convert import UPLOAD_EXTENSIONS, convert_upload
@@ -292,6 +293,7 @@ async def list_documents(
         DocumentListItem(
             id=d.id,
             title=d.title,
+            display_title=document_display_title(d),
             original_filename=d.original_filename,
             format=d.format,
             total_pages=d.total_pages,
@@ -331,6 +333,7 @@ async def get_document(
     return DocumentDetailResponse(
         id=doc.id,
         title=doc.title,
+        display_title=document_display_title(doc),
         original_filename=doc.original_filename,
         source_language=doc.source_language,
         format=doc.format,
