@@ -389,11 +389,15 @@ def is_chapter_schema(details: dict | None) -> bool:
     return isinstance(chapters, list) and len(chapters) > 0
 
 
-def document_display_title(doc) -> str:
-    """The book's own title once the digest has read it, else the filename stem."""
+def document_display_title(doc) -> str | None:
+    """The book's own title as the digest read it; None when it found none.
+
+    ``doc.title`` is the filename stem, never shown as a title — including where an
+    older digest stored it as ``title_display``.
+    """
     bib = doc.bibliographic_metadata
-    title = bib.get("title_display") if isinstance(bib, dict) else None
-    return str(title).strip() if title and str(title).strip() else (doc.title or "")
+    title = str((bib.get("title_display") if isinstance(bib, dict) else "") or "").strip()
+    return title if title and title != (doc.title or "").strip() else None
 
 
 def bibliographic_defaults(title: str = "", pages: str | int | None = None) -> dict:

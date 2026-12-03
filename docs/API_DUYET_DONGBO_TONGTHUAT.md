@@ -27,8 +27,9 @@ Danh sách (`GET /documents`), chi tiết (`GET /documents/{id}`) và tìm kiế
 ```
 
 - `display_title`: **tên sách** do tổng thuật đọc từ tài liệu, dạng «Tên gốc (Tên
-  tiếng Việt)». FE hiển thị trường này thay cho `title`. Trước khi tổng thuật chạy
-  xong (hoặc nếu tài liệu không đọc được tên), nó bằng `title`.
+  tiếng Việt)». FE hiển thị trường này thay cho `title`. Chưa chạy tổng thuật,
+  hoặc tài liệu không có tên (vd. bản quét thiếu trang bìa), thì là `null` — FE
+  hiển thị «Không có», **không** lấy tên file thay vào.
 - `title` giữ nguyên như cũ: tên file bỏ đuôi (vd. `slyu036a`).
 - Sửa tên sách: `PATCH .../digest` với `{"bibliographic": {"title_display": "..."}}`;
   danh sách cập nhật theo ngay.

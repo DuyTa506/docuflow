@@ -135,6 +135,13 @@ class TestMarcXml:
         for tag in ("020", "024", "100", "264", "300", "500", "505", "520", "521", "653"):
             assert tag not in f, tag
 
+    def test_no_title_is_no_245_not_the_filename(self):
+        """digest.title is the filename stem; a catalogue record must not carry it."""
+        record = to_marcxml(_digest(bibliographic={"title_display": ""}))
+
+        assert "245" not in _marc_fields(record)
+        assert "Ballistics<" not in record
+
     def test_doi_is_a_standard_identifier(self):
         f = _marc_fields(to_marcxml(_digest(bibliographic={"title_display": "T", "doi": "10.1/x"})))
         assert f["024"][0][:2] == ("7", " ")

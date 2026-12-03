@@ -117,12 +117,10 @@ class DigestService:
 
         missing: List[str] = []
 
-        bib = dict(
-            doc.bibliographic_metadata
-            or bibliographic_defaults(title=doc.title, pages=doc.total_pages)
-        )
-        if not bib.get("title_display"):
-            bib["title_display"] = doc.title or ""
+        # doc.title is the filename stem: an unread title stays empty, never that.
+        bib = dict(doc.bibliographic_metadata or bibliographic_defaults(pages=doc.total_pages))
+        if str(bib.get("title_display") or "").strip() == (doc.title or "").strip():
+            bib["title_display"] = ""
         if not any(bib.get(k) for k in ("authors", "publisher", "isbn")):
             missing.append("bibliographic")
 

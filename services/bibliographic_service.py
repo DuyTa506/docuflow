@@ -77,7 +77,6 @@ class BibliographicService(BaseTaskService):
             if not doc:
                 raise ValueError("Document not found")
             default_pages = doc.total_pages
-            doc_title = doc.title or ""
             source_language = doc.source_language or ""
 
         excerpt = self._read_front_matter(document_id)
@@ -144,7 +143,8 @@ class BibliographicService(BaseTaskService):
         except Exception:
             meta = {}
 
-        defaults = bibliographic_defaults(title=doc_title, pages=default_pages)
+        # No title found stays empty: doc.title is the filename stem, not the book's title.
+        defaults = bibliographic_defaults(pages=default_pages)
         for key in defaults:
             val = meta.get(key)
             if val is not None and str(val).strip():
@@ -157,8 +157,6 @@ class BibliographicService(BaseTaskService):
                 str(meta.get("title_en") or ""),
                 source_language,
             )
-        if not defaults["title_display"]:
-            defaults["title_display"] = doc_title
 
         self._progress(task_id, 90, "Đang lưu metadata")
         with db_manager.session() as db:

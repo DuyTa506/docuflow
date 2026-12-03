@@ -74,6 +74,10 @@ class TestAssemblePopulatesTheBlock:
         assert digest.reviewer_approved == "Trần Văn B"
         assert digest.entry_date == "28/07/2026"
 
+    def test_no_title_stays_empty_instead_of_the_filename(self):
+        """doc.title is the filename stem: it is not the book's title."""
+        assert self._assemble(None).bibliographic["title_display"] == ""
+
     def test_absent_column_value_is_not_an_error(self):
         digest = self._assemble(None)
 

@@ -208,7 +208,7 @@ class DocumentDetailResponse(BaseModel):
     title: str
     display_title: Optional[str] = Field(
         default=None,
-        description="Book title from the digest («Gốc (Việt)»); the filename stem until then",
+        description="Book title from the digest («Gốc (Việt)»); null when none was found",
     )
     original_filename: Optional[str] = None
     source_language: Optional[str] = None
@@ -391,7 +391,7 @@ class DocumentListItem(BaseModel):
     title: str
     display_title: Optional[str] = Field(
         default=None,
-        description="Book title from the digest («Gốc (Việt)»); the filename stem until then",
+        description="Book title from the digest («Gốc (Việt)»); null when none was found",
     )
     original_filename: Optional[str] = None
     format: Optional[str] = None
