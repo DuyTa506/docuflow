@@ -1,0 +1,11 @@
+[Unit]
+Description=DocuFlow: move idle document cache from MinIO to the HDD archive
+After=docuflow-infra.service
+
+[Service]
+Type=oneshot
+User=@@SERVICE_USER@@
+Group=@@SERVICE_USER@@
+WorkingDirectory=@@DOCUFLOW_ROOT@@
+EnvironmentFile=-@@DOCUFLOW_ROOT@@/.env
+ExecStart=@@DOCUFLOW_ROOT@@/.venv/bin/python @@DOCUFLOW_ROOT@@/scripts/archive_cache.py

@@ -597,6 +597,10 @@ class Settings(BaseSettings):
     minio_secret_key: str = Field(default="minioadmin", env="MINIO_SECRET_KEY")
     minio_bucket: str = Field(default="docuflow", env="MINIO_BUCKET")
     minio_secure: bool = Field(default=False, env="MINIO_SECURE")
+    # Idle per-document cache (page images, crops, exports) moves to a .tar.gz here
+    # and comes back on first read (services/cache_archive.py). Empty = off.
+    cache_archive_dir: str = Field(default="", env="CACHE_ARCHIVE_DIR")
+    cache_archive_days: int = Field(default=3, env="CACHE_ARCHIVE_DAYS")
 
     # Default preview page count for OCR / translation text endpoints
     export_preview_pages: int = Field(default=2, env="EXPORT_PREVIEW_PAGES")

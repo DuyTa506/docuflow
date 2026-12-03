@@ -104,6 +104,17 @@ if [[ -f "$ROOT/deploy/docuflow-backup.timer" ]]; then
   sudo systemctl enable docuflow-backup.timer
   ok "systemd: docuflow-backup.timer enabled (02:30 daily)"
 fi
+install_systemd_unit docuflow-cache-archive
+if [[ -f "$ROOT/deploy/docuflow-cache-archive.timer" ]]; then
+  tmp="$(mktemp)"
+  sed -e "s|@@DOCUFLOW_ROOT@@|$ROOT|g" \
+      -e "s|@@SERVICE_USER@@|$SERVICE_USER|g" \
+      "$ROOT/deploy/docuflow-cache-archive.timer" > "$tmp"
+  sudo cp "$tmp" /etc/systemd/system/docuflow-cache-archive.timer
+  rm -f "$tmp"
+  sudo systemctl enable docuflow-cache-archive.timer
+  ok "systemd: docuflow-cache-archive.timer enabled (03:30 daily)"
+fi
 
 sudo systemctl daemon-reload
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import tempfile
+from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -73,10 +74,22 @@ class ObjectStorage:
             self._client.stat_object(self.bucket, key)
             return True
         except S3Error:
+            pass
+        if not _restore_archived(self, key):
+            return False
+        try:
+            self._client.stat_object(self.bucket, key)
+            return True
+        except S3Error:
             return False
 
     def get_bytes(self, key: str) -> bytes:
-        response = self._client.get_object(self.bucket, key)
+        try:
+            response = self._client.get_object(self.bucket, key)
+        except S3Error:
+            if not _restore_archived(self, key):
+                raise
+            response = self._client.get_object(self.bucket, key)
         try:
             return response.read()
         finally:
@@ -121,6 +134,12 @@ class ObjectStorage:
         except S3Error:
             pass
 
+    def list_with_mtime(self, prefix: str = "") -> list[tuple[str, datetime]]:
+        return [
+            (obj.object_name, obj.last_modified)
+            for obj in self._client.list_objects(self.bucket, prefix=prefix, recursive=True)
+        ]
+
     def list_keys(self, prefix: str = "") -> list[str]:
         return [
             obj.object_name
@@ -162,6 +181,13 @@ class ObjectStorage:
         if not path_or_key or not os.path.isfile(path_or_key):
             raise FileNotFoundError(f"File not found: {path_or_key}")
         return path_or_key
+
+
+def _restore_archived(storage: ObjectStorage, key: str) -> bool:
+    """A miss may be cache moved to the HDD archive: bring the document back."""
+    from services import cache_archive
+
+    return cache_archive.restore_for_key(storage, key)
 
 
 @lru_cache
