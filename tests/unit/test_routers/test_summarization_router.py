@@ -85,6 +85,8 @@ class TestUploadSummary:
                 "serving.routers.summarization_router.extract_text_from_upload",
                 new=AsyncMock(return_value="Corrected summary"),
             ),
+            # DOC_001 is a real document on the dev box: never drop its live cache.
+            patch("serving.routers.summarization_router.export_service") as exports,
         ):
             MockRepo.return_value.update.return_value = mock_s
             resp = client.post(
@@ -93,6 +95,8 @@ class TestUploadSummary:
             )
         assert resp.status_code == 200
         assert resp.json()["id"] == "SUM_001"
+        exports.invalidate_summary_export.assert_called_once_with("DOC_001", "SUM_001")
+        exports.mark_digest_dirty.assert_called_once_with("DOC_001")
 
     def test_not_found_returns_404(self, client):
         with (

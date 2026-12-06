@@ -77,6 +77,7 @@ class TestConverting:
         assert not src.exists()
 
     def test_a_djvu_scan_is_decoded_page_by_page_into_a_pdf(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(upload_convert, "_require", lambda tool: None)  # CI has none
         import fitz
 
         src = tmp_path / "scan.djvu"
@@ -106,6 +107,7 @@ class TestConverting:
         assert not src.exists()
 
     def test_a_page_that_cannot_be_decoded_does_not_lose_the_book(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(upload_convert, "_require", lambda tool: None)  # CI has none
         import fitz
 
         src = tmp_path / "scan.djvu"
@@ -125,6 +127,7 @@ class TestConverting:
             assert pdf.page_count == 2
 
     def test_an_odt_paper_goes_through_libreoffice(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(upload_convert, "_require", lambda tool: None)  # CI has none
         src = tmp_path / "paper.odt"
         src.write_bytes(b"PK\x03\x04")
         seen = {}
@@ -143,6 +146,7 @@ class TestConverting:
         assert seen["args"][:3] == ["--headless", "--convert-to", "docx"]
 
     def test_an_epub_goes_through_pandoc(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(upload_convert, "_require", lambda tool: None)  # CI has none
         src = tmp_path / "notes.epub"
         src.write_bytes(b"PK\x03\x04")
         seen = {}
