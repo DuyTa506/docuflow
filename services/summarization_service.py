@@ -18,9 +18,15 @@ from core.spatial.zone_classifier import split_chapter_heading
 from data.database import get_db_manager
 from data.db_models import Summary
 from services.base_service import BaseTaskService
-from services.domain_context import current_domain_clause, current_glossary, use_domain_context
+from services.domain_context import (
+    current_digest_length,
+    current_domain_clause,
+    current_glossary,
+    use_domain_context,
+)
 from services.task_manager import task_manager
 from services.term_consistency import collapse_term_echo, enforce_termbase, fix_stray_script
+from utils.digest_format import abstract_sentence_range
 from utils.doc_kind import BOOK, PROCEEDINGS, resolve_doc_kind
 from utils.tree_payload import get_tree_payload
 
@@ -304,7 +310,8 @@ class SummarizationService(BaseTaskService):
                 prompt = (
                     "You are a document analysis assistant.\n\n"
                     f"{current_domain_clause(synthesis_input)}"
-                    "TASK: Synthesise a document-level abstract (10-15 sentences) for this section "
+                    "TASK: Synthesise a document-level abstract "
+                    f"({_sentences(current_digest_length())}) for this section "
                     "that preserves all key facts, arguments, and domain-specific terms.\n\n"
                     "CONSTRAINTS:\n"
                     "- Every factual claim MUST be directly supported in the source text below.\n"
@@ -789,7 +796,11 @@ def _paper_count(tree_data: dict) -> int:
     return len(units) if meta.get("unit_selection_tier") == "paper_boundaries" else 0
 
 
-ABSTRACT_MIN_SENTENCES = 10
+def _sentences(length: str) -> str:
+    low, high = abstract_sentence_range(length)
+    return f"{low}-{high} sentences"
+
+
 # Below this many chapters a short abstract is simply right for the document.
 ABSTRACT_EXPAND_MIN_ENTRIES = 5
 
@@ -808,12 +819,13 @@ async def _expand_short_abstract(
     template's 10–15. The rewrite is kept only if it is actually longer.
     """
     count = _sentence_count(abstract)
-    if not abstract or count >= ABSTRACT_MIN_SENTENCES:
+    target = _sentences(current_digest_length())
+    if not abstract or count >= abstract_sentence_range(current_digest_length())[0]:
         return abstract
     prompt = (
         "You are a document analyst.\n\n"
         f"TASK: The abstract below has {count} sentences; the library template needs "
-        "10-15. Rewrite it to 10-15 sentences of continuous prose: split long "
+        f"{target}. Rewrite it to {target} of continuous prose: split long "
         "sentences and give each chapter or group of chapters its own sentence.\n"
         f"{kind_clause}\n"
         "CONSTRAINTS:\n"
@@ -922,7 +934,7 @@ async def compose_document_summary(llm, tree_data: dict, doc_kind: str = BOOK) -
         "together.\n"
         "Example of the form (another document — copy the form, never the content): "
         f'"{SUMMARY_FORM_EXAMPLE}"\n'
-        "Length: 10-15 sentences of continuous prose.\n\n"
+        f"Length: {_sentences(current_digest_length())} of continuous prose.\n\n"
         "CONSTRAINTS:\n"
         "- Do NOT use bullet points or headings.\n"
         "- Every claim MUST be supported by the summaries below.\n"

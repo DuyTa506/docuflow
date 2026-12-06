@@ -127,6 +127,8 @@ class Document(Base):
     # {"field","discipline","specialty": {"vi","en"}, "clusters", "doc_kind"} — DOMAIN_PROFILE stage
     termbase = Column(JSON, nullable=True)
     # {source term: {"vi","en"}} — one Vietnamese rendering per term, shared by every digest stage
+    digest_length = Column(String, nullable=True)
+    # "short" | "concise" | "detailed" — chosen when the digest starts; NULL = concise
     pipeline_workflow_id = Column(String, nullable=True)
     pipeline_state = Column(String, nullable=True, default="IDLE")
     # IDLE | PENDING | RUNNING | DONE | FAILED

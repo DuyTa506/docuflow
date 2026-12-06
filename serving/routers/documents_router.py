@@ -45,7 +45,7 @@ from services.pipeline.temporal_client import (
     cancel_extraction_workflow,
     terminate_document_workflows,
 )
-from utils.digest_format import document_display_title
+from utils.digest_format import document_display_title, normalize_digest_length
 from utils.file_download import build_bytes_file_response, build_stored_file_response
 from utils.file_upload import extract_text_from_upload
 from utils.upload_convert import UPLOAD_EXTENSIONS, convert_upload
@@ -309,6 +309,7 @@ async def list_documents(
             source_language=d.source_language,
             created_at=d.created_at.isoformat() if d.created_at else None,
             **review_fields(d),
+            digest_length=normalize_digest_length(getattr(d, "digest_length", None)),
             task_summary=task_summary_map.get(d.id) or None,
         )
         for d in docs
@@ -352,6 +353,7 @@ async def get_document(
         created_at=doc.created_at.isoformat() if doc.created_at else None,
         updated_at=doc.updated_at.isoformat() if doc.updated_at else None,
         **review_fields(doc),
+        digest_length=normalize_digest_length(getattr(doc, "digest_length", None)),
     )
 
 

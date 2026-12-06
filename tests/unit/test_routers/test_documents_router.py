@@ -21,6 +21,7 @@ def _doc(doc_id="DOC_001", user_id="USR_001"):
     d.review_status = "APPROVED"
     d.sync_status = "SYNCED"
     d.library_record_id = "LIB-1"
+    d.digest_length = "detailed"
     return d
 
 
@@ -210,6 +211,8 @@ class TestListDocuments:
         assert data["items"][0]["review_status"] == "APPROVED"
         assert data["items"][0]["sync_status"] == "SYNCED"
         assert data["items"][0]["library_record_id"] == "LIB-1"
+        # ...and the digest length it was (or will be) digested at.
+        assert data["items"][0]["digest_length"] == "detailed"
 
     def test_admin_sees_all_docs(self, admin_client):
         mock_doc = _doc()

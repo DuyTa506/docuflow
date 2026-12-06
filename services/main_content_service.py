@@ -16,6 +16,7 @@ from data.database import get_db_manager
 from data.db_models import MainContent
 from services.base_service import BaseTaskService
 from services.domain_context import (
+    current_digest_length,
     current_domain_clause,
     load_domain_context,
     use_domain_context,
@@ -26,8 +27,9 @@ from utils.chapter_numbering import (
     LEADING_NUMBER_RE,
     split_numbered_heading,
 )
-from utils.domain_profile import termbase_glossary
+from utils.digest_format import chapter_length
 from utils.doc_kind import BOOK, FRONT_MATTER_CHARS, PROCEEDINGS, resolve_doc_kind_async
+from utils.domain_profile import termbase_glossary
 
 logger = logging.getLogger(__name__)
 
@@ -116,17 +118,13 @@ def _unit_chars(node: dict) -> int:
 # paper got the same 5-8 sentences as a one-page conclusion, and the judge found
 # §2.2 conveyed 61% of the key points against 80-89% for full-context references.
 IMPORTANT_UNIT_SHARE = 0.25
-_STANDARD_LENGTH = "5-8 sentences (~120-180 words)"
-_DETAILED_LENGTH = "8-12 sentences (~200-300 words)"
-_DETAILED_TOKEN_FACTOR = 1.7
 
 
 def _entry_budget(node: dict) -> tuple[str, int]:
-    """(length instruction, output token cap) for one §2.2 entry."""
-    cap = settings.main_content_chapter_max_tokens
-    if (node.get("share") or 0.0) >= IMPORTANT_UNIT_SHARE:
-        return _DETAILED_LENGTH, int(cap * _DETAILED_TOKEN_FACTOR)
-    return _STANDARD_LENGTH, cap
+    """(length instruction, output token cap) for one §2.2 entry, at the digest's length."""
+    important = (node.get("share") or 0.0) >= IMPORTANT_UNIT_SHARE
+    length, factor = chapter_length(current_digest_length(), important)
+    return length, int(settings.main_content_chapter_max_tokens * factor)
 
 
 # Shared with the stratified sampling utility (utils/doc_sampling.py) —

@@ -470,6 +470,37 @@ _PAGES_PER_DIRECTION = 40
 _DEFAULT_TARGETS = (20, 8)  # the form's own count, when the length is unknown
 
 
+# The digest's length, chosen per document: the proposal's "ngắn, gọn, chi tiết".
+# ``concise`` is the library template (a 10–15 sentence abstract).
+DIGEST_LENGTHS = ("short", "concise", "detailed")
+DEFAULT_DIGEST_LENGTH = "concise"
+_ABSTRACT_SENTENCES = {"short": (5, 7), "concise": (10, 15), "detailed": (18, 25)}
+# (instruction, share of the chapter token cap) for an ordinary / an important chapter.
+_CHAPTER_LENGTH = {
+    "short": (("2-4 sentences (~50-90 words)", 0.5), ("4-6 sentences (~100-150 words)", 0.9)),
+    "concise": (("5-8 sentences (~120-180 words)", 1.0), ("8-12 sentences (~200-300 words)", 1.7)),
+    "detailed": (
+        ("8-12 sentences (~200-300 words)", 1.7),
+        ("12-18 sentences (~300-450 words)", 2.5),
+    ),
+}
+
+
+def normalize_digest_length(value: Optional[str]) -> str:
+    value = (value or "").strip().lower()
+    return value if value in DIGEST_LENGTHS else DEFAULT_DIGEST_LENGTH
+
+
+def abstract_sentence_range(length: Optional[str]) -> tuple[int, int]:
+    """(fewest, most) sentences of §2.1 Tóm tắt for this digest length."""
+    return _ABSTRACT_SENTENCES[normalize_digest_length(length)]
+
+
+def chapter_length(length: Optional[str], important: bool) -> tuple[str, float]:
+    """(length instruction, factor on the chapter token cap) for one §2.2 entry."""
+    return _CHAPTER_LENGTH[normalize_digest_length(length)][1 if important else 0]
+
+
 def digest_targets(total_pages: Optional[int]) -> tuple[int, int]:
     """(keywords, research directions) a document of this length should carry.
 

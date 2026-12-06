@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict
 
 from data.database import get_db_manager
+from utils.digest_format import DEFAULT_DIGEST_LENGTH, normalize_digest_length
 from utils.domain_profile import domain_clause, termbase_glossary
 from utils.glossary import glossary_clause
 from utils.output_script import set_vietnamese_output
@@ -25,6 +26,7 @@ class DomainContext:
     profile: Dict[str, Any] = field(default_factory=dict)
     termbase: Dict[str, Any] = field(default_factory=dict)
     source_language: str = ""
+    digest_length: str = DEFAULT_DIGEST_LENGTH
 
     def clause(self, text: str = "") -> str:
         """Domain line plus the termbase entries that occur in ``text`` (all of them if no text)."""
@@ -44,7 +46,10 @@ def load_domain_context(document_id: str) -> DomainContext:
             if row is None:
                 return DomainContext()
             return DomainContext(
-                row.domain_profile or {}, row.termbase or {}, row.source_language or ""
+                row.domain_profile or {},
+                row.termbase or {},
+                row.source_language or "",
+                normalize_digest_length(getattr(row, "digest_length", None)),
             )
     except Exception as exc:  # the profile only improves wording; never block a stage on it
         logger.warning("domain context unavailable for %s: %s", document_id, exc)
@@ -76,3 +81,8 @@ def current_domain_clause(text: str = "") -> str:
 def current_glossary() -> Dict[str, str]:
     """The current document's ``{source term: Vietnamese}`` termbase view."""
     return termbase_glossary(_current.get().termbase)
+
+
+def current_digest_length() -> str:
+    """The current document's digest length: short, concise or detailed."""
+    return _current.get().digest_length

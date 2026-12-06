@@ -226,6 +226,7 @@ class DocumentDetailResponse(BaseModel):
     review_status: str = "PENDING"
     sync_status: str = "NOT_SYNCED"
     library_record_id: Optional[str] = None
+    digest_length: str = Field(default="concise", description="short | concise | detailed")
 
 
 class DocumentTextResponse(BaseModel):
@@ -406,6 +407,7 @@ class DocumentListItem(BaseModel):
     review_status: str = "PENDING"
     sync_status: str = "NOT_SYNCED"
     library_record_id: Optional[str] = None
+    digest_length: str = Field(default="concise", description="short | concise | detailed")
     task_summary: Optional[Dict[str, str]] = Field(
         default=None,
         description=(
