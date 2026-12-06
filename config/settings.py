@@ -404,6 +404,8 @@ class Settings(BaseSettings):
         env="TRANSLATION_SPATIAL_MAX_ELEMENTS",
     )
     translation_parallelism: int = Field(default=4, env="TRANSLATION_PARALLELISM")
+    # OCR each figure crop and translate its words (axis titles, legends, labels).
+    figure_text_translation: bool = Field(default=True, env="FIGURE_TEXT_TRANSLATION")
     doclayout_model_path: str = Field(default="", env="DOCLAYOUT_MODEL_PATH")
     pdf_overlay_vi_font_path: str = Field(
         default="/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf",

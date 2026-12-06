@@ -764,18 +764,25 @@ class TranslationService(BaseTaskService):
         )
 
         if element_payloads:
+            from services.translators.figure_text import build_figure_text_translator
+
+            figure_text = build_figure_text_translator(translator)
             count = len(element_payloads)
             use_blocks = (
                 settings.translation_block_merge and count > settings.translation_element_max
             )
             if use_blocks:
                 with mode_context("block_based", "block"):
-                    return await BlockTranslator(translator).translate_payloads(
+                    return await BlockTranslator(
+                        translator, figure_text=figure_text
+                    ).translate_payloads(
                         element_payloads,
                         on_progress=progress_for("block_based"),
                     )
             with mode_context("element_based", "element"):
-                return await ElementTranslator(translator).translate_payloads(
+                return await ElementTranslator(
+                    translator, figure_text=figure_text
+                ).translate_payloads(
                     element_payloads,
                     on_progress=progress_for("element_based"),
                 )
