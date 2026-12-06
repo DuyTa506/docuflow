@@ -7,7 +7,7 @@ from typing import Iterable, Optional, Sequence
 
 # v3: facsimile/scan pages reuse the source page instead of re-rasterizing it,
 # so v2 exports cached in MinIO are a different (much heavier) artifact.
-RENDERER_VERSION = "v6"
+RENDERER_VERSION = "v7"
 
 # Stored OCR/Docling bboxes live in the page-image pixel space. Text-layer
 # pages are rasterized at 72 DPI so 1 px ≈ 1 PDF point; OCR rasters are
