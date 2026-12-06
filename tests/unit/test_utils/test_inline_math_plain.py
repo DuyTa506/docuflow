@@ -58,3 +58,11 @@ def test_partials_and_accents_read_as_symbols():
     assert inline_math_to_plain(r"\(\frac{\partial S}{\partial x}\)") == "∂S/∂x"
     assert inline_math_to_plain(r"\(\dot{x} = \nabla f\)") == "ẋ = ∇f"
     assert inline_math_to_plain(r"\(\bar{v}\)") == "v̄"
+
+
+def test_a_partial_written_against_an_upright_letter():
+    r"""The page wrote ``\partial\mathrm{S}``: no space, so dropping \mathrm left ``\partialS``."""
+    from utils.math_omml import inline_math_to_plain
+
+    raw = r"\( \mathrm{S}(\mathrm{x})\frac{\partial\mathrm{S}}{\partial\mathrm{x}}\mathrm{g}(\mathrm{x}) \)"
+    assert inline_math_to_plain(raw) == "S(x)∂S/∂xg(x)"

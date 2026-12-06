@@ -197,9 +197,10 @@ def _accent(m: re.Match) -> str:
 def latex_to_plain(fragment: str) -> str:
     """Readable Unicode for a LaTeX fragment, for surfaces that cannot typeset math."""
     s = sanitize_latex_fragment(fragment)
+    # Before \mathrm{..} goes: "\partial\mathrm{S}" would read as a command "\partialS".
+    s = _PREFIX_OPS_RE.sub(lambda m: _PREFIX_OPS[m.group(1)], s)
     s = _TEXT_CMD_RE.sub(r"\1", s)
     s = _ACCENT_RE.sub(_accent, s)
-    s = _PREFIX_OPS_RE.sub(lambda m: _PREFIX_OPS[m.group(1)], s)
     s = _flatten_fractions(s)
     s = replace_latex_commands(s)
     s = _SCRIPT_RE.sub(_script, s)
