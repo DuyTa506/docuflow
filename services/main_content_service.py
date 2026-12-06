@@ -27,7 +27,7 @@ from utils.chapter_numbering import (
     LEADING_NUMBER_RE,
     split_numbered_heading,
 )
-from utils.digest_format import chapter_length
+from utils.digest_format import chapter_length, normalize_digest_length
 from utils.doc_kind import BOOK, FRONT_MATTER_CHARS, PROCEEDINGS, resolve_doc_kind_async
 from utils.domain_profile import termbase_glossary
 
@@ -65,6 +65,9 @@ def _load_checkpoint_chapters(main_content_id: Optional[str]) -> dict:
         mc = db.query(MainContent).filter(MainContent.id == main_content_id).first()
         if not mc or not isinstance(mc.details, dict):
             return {}
+        # Chapters written at another digest length are stale, not a resume point.
+        if normalize_digest_length(mc.details.get("digest_length")) != current_digest_length():
+            return {}
         out = {}
         for ch in mc.details.get("chapters") or []:
             if isinstance(ch, dict) and ch.get("resume_key"):
@@ -81,6 +84,7 @@ def _persist_checkpoint_chapters(main_content_id: str, chapters: list) -> None:
         details = dict(mc.details or {})
         details["chapters"] = chapters
         details["checkpoint"] = True
+        details["digest_length"] = current_digest_length()
         mc.details = details
         mc.status = "IN_PROGRESS"
 
@@ -1076,6 +1080,7 @@ class MainContentService(BaseTaskService):
 
             details = {
                 "chapters": chapters,
+                "digest_length": current_digest_length(),
                 # Which mode §2.2 was written in, and on whose authority — the
                 # digest renderer must use the same one the prompt did.
                 **kind_meta,
