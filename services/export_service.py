@@ -474,24 +474,9 @@ class ExportService:
                             )
                             if isinstance(built, tuple):
                                 pdf_bytes, render_result = built
+                                # Flagged pages stay in the manifest; the book keeps its
+                                # layout, as in the export cached when translation ends.
                                 used = render_result.pdf_mode
-                                if requested == "auto" and not render_result.quality.ok:
-                                    from utils.translation_elements import (
-                                        flatten_translated_elements,
-                                    )
-
-                                    flat = (
-                                        translation.translated_content
-                                        or flatten_translated_elements(elements)
-                                    )
-                                    pdf_bytes = self._build_reflow_pdf(
-                                        flat or "",
-                                        title=doc.title,
-                                        headings=[f"Translation ({lang})"],
-                                    )
-                                    used = "reflow"
-                                    render_result.quality.fallback = "reflow"
-                                    render_result.quality.pdf_mode = "reflow"
                                 self._put_quality_manifest(
                                     translation_quality_key(doc.id, translation.id, used),
                                     render_result.quality,
@@ -718,10 +703,6 @@ class ExportService:
             has_spatial = translation.translation_mode in ("element_based", "block_based")
             cache_pdf_mode = resolve_translation_pdf_mode(pdf_mode, has_spatial=has_spatial)
             key = self.translation_export_key(doc.id, translation.id, fmt, pdf_mode=cache_pdf_mode)
-            if not self.storage.exists(key) and (pdf_mode or "auto") == "auto":
-                alt = self.translation_export_key(doc.id, translation.id, fmt, pdf_mode="reflow")
-                if self.storage.exists(alt):
-                    key = alt
         else:
             key = self.translation_export_key(doc.id, translation.id, fmt)
         if self.storage.exists(key):
