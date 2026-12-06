@@ -48,3 +48,13 @@ def test_ocr_doubled_braces_are_still_collapsed():
 
     assert sanitize_latex_fragment("x^{{2}}") == "x^{2}"
     assert sanitize_latex_fragment("\\frac{1}{f_{switch}}") == "\\frac{1}{f_{switch}}"
+
+
+def test_partials_and_accents_read_as_symbols():
+    """The sliding-mode thesis (p67) showed "S hatS < 0" and "partialS/partialx"."""
+    from utils.math_omml import inline_math_to_plain
+
+    assert inline_math_to_plain(r"\(S\hat{S} < 0\)") == "SŜ < 0"
+    assert inline_math_to_plain(r"\(\frac{\partial S}{\partial x}\)") == "∂S/∂x"
+    assert inline_math_to_plain(r"\(\dot{x} = \nabla f\)") == "ẋ = ∇f"
+    assert inline_math_to_plain(r"\(\bar{v}\)") == "v̄"

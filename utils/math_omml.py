@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 _LATEX_INLINE = re.compile(r"(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)", re.DOTALL)
@@ -180,16 +181,31 @@ def _flatten_fractions(s: str) -> str:
         s = s[:at] + out + s[end:]
 
 
+# Combining marks for accents; NFC then gives Ŝ, ẋ where a precomposed letter exists.
+_ACCENTS = {"hat": "\u0302", "dot": "\u0307", "ddot": "\u0308", "bar": "\u0304", "tilde": "\u0303"}
+_ACCENT_RE = re.compile(r"\\(hat|ddot|dot|bar|tilde)\s*(?:\{([^{}]*)\}|(\w))")
+# Operators that bind to the next symbol: "\partial S" reads "∂S", not "∂ S".
+_PREFIX_OPS_RE = re.compile(r"\\(partial|nabla)(?![A-Za-z])\s*")
+_PREFIX_OPS = {"partial": "\u2202", "nabla": "\u2207"}
+
+
+def _accent(m: re.Match) -> str:
+    base = m.group(2) if m.group(2) is not None else m.group(3)
+    return base + _ACCENTS[m.group(1)]
+
+
 def latex_to_plain(fragment: str) -> str:
     """Readable Unicode for a LaTeX fragment, for surfaces that cannot typeset math."""
     s = sanitize_latex_fragment(fragment)
     s = _TEXT_CMD_RE.sub(r"\1", s)
+    s = _ACCENT_RE.sub(_accent, s)
+    s = _PREFIX_OPS_RE.sub(lambda m: _PREFIX_OPS[m.group(1)], s)
     s = _flatten_fractions(s)
     s = replace_latex_commands(s)
     s = _SCRIPT_RE.sub(_script, s)
     s = _LATEX_CMD_RE.sub(lambda m: m.group(0)[1:], s)
     s = s.replace("{", "").replace("}", "").replace("\\", "")
-    return " ".join(s.split())
+    return unicodedata.normalize("NFC", " ".join(s.split()))
 
 
 def inline_math_to_plain(text: str) -> str:
