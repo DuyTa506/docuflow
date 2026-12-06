@@ -46,7 +46,7 @@ Pipeline services inherit `services/base_service.py` (`BaseTaskService`: `_find_
 
 ## Auth
 
-JWT bearer (`api/dependencies.py`: `get_current_user`, `require_role`, `get_authorized_document`). Payload: `sub`, `role`, `group`. ACTIVE required to login; LIBRARY starts PENDING_APPROVAL. Document endpoints: owner or ADMIN. Routes/schemas: `serving/routers/auth_router.py`, `api/schemas.py`, `services/auth_service.py`.
+JWT bearer (`api/dependencies.py`: `get_current_user`, `require_role`, `get_authorized_document`). Payload: `sub`, `role`, `group`. ACTIVE required to login; every self-registered account (TEACHER too) starts PENDING_APPROVAL while `REQUIRE_REGISTRATION_APPROVAL=true` (default, kept on purpose); with it off, only LIBRARY waits. Document endpoints: owner or ADMIN. Routes/schemas: `serving/routers/auth_router.py`, `api/schemas.py`, `services/auth_service.py`.
 
 ## LLM & OCR
 

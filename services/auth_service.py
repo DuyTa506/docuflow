@@ -82,8 +82,8 @@ class AuthService:
         Create a new user.
 
         Registration rules:
-        - TEACHER group → immediately ACTIVE (self-service, no approval needed)
-        - LIBRARY group → PENDING_APPROVAL (admin must activate before login)
+        - REQUIRE_REGISTRATION_APPROVAL on (default): every account → PENDING_APPROVAL
+        - off: TEACHER → ACTIVE at once, LIBRARY → PENDING_APPROVAL
         - ADMIN role    → cannot be created via this endpoint (raises ValueError)
 
         Args:
