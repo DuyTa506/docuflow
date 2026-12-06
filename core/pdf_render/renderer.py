@@ -14,6 +14,7 @@ from core.pdf_render.cleaner import (
     translatable_and_reserved,
 )
 from core.pdf_render.fonts import fitz_font, resolve_render_font_path
+from core.pdf_render.formula_rows import split_formula_rows
 from core.pdf_render.geometry import (
     RENDERER_VERSION,
     PageMeta,
@@ -568,14 +569,17 @@ def _render_page_fragment(
             else:
                 page = dest.new_page(width=meta.width, height=meta.height)
                 bg = (page_backgrounds or {}).get(meta.page_number) or _load_page_image(meta)
+                # The scan has to be re-rendered (text is masked out of the
+                # pixels), but at the export DPI/quality — 2× at JPEG 95
+                # cost ~1 MB a page.
+                raw = bg or (_render_source_page_jpeg(src_page) if src_page is not None else None)
+                scene.regions = split_formula_rows(
+                    scene.regions, raw, page_w=meta.width, page_h=meta.height
+                )
                 trans, reserved = translatable_and_reserved(
                     scene.regions, include_tables=include_tables
                 )
                 if src_page is not None:
-                    # The scan has to be re-rendered (text is masked out of the
-                    # pixels), but at the export DPI/quality — 2× at JPEG 95
-                    # cost ~1 MB a page.
-                    raw = bg or _render_source_page_jpeg(src_page)
                     cleaned = inpaint_scan_image(
                         raw, trans, reserved, page_w=meta.width, page_h=meta.height
                     )

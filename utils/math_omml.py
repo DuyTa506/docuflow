@@ -202,17 +202,25 @@ def inline_math_to_plain(text: str) -> str:
     )
 
 
-def is_formula_row(text: str) -> bool:
-    """A "label: \\( x = … \\)" row: text ending in an inline equation.
+def split_formula_row(text: str) -> tuple[str, str] | None:
+    """``(label, math)`` of a "label: \\( x = … \\)" row: text ending in an equation.
 
     Handbooks list formulas this way, one per row; prose that merely mentions
-    ``$x = 2$`` mid-sentence does not end with it.
+    ``$x = 2$`` mid-sentence does not end with it. None for anything else.
     """
     t = (text or "").strip()
-    if not t.endswith(("\\)", "$")):
-        return False
-    spans = _INLINE_PAREN_SPAN.findall(t) + _LATEX_INLINE.findall(t)
-    return bool(spans) and "=" in spans[-1] and looks_like_math(spans[-1])
+    pattern = _INLINE_PAREN_SPAN if t.endswith("\\)") else _LATEX_INLINE if t.endswith("$") else None
+    spans = list(pattern.finditer(t)) if pattern else []
+    if not spans or spans[-1].end() != len(t):
+        return None
+    body = spans[-1].group(1)
+    if "=" not in body or not looks_like_math(body):
+        return None
+    return t[: spans[-1].start()].strip(), spans[-1].group(0)
+
+
+def is_formula_row(text: str) -> bool:
+    return split_formula_row(text) is not None
 
 
 def normalize_latex_delimiters(text: str) -> str:
