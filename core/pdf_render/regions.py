@@ -282,7 +282,11 @@ def build_page_scene(
                 crop_image_base64=elem.get("crop_image_base64"),
                 sequence_order=int(elem.get("sequence_order") or idx),
                 page_number=int(elem.get("page_number") or meta.page_number),
-                extra={"bbox_raw": elem.get("bbox")},
+                extra={
+                    "bbox_raw": elem.get("bbox"),
+                    # A figure whose words were translated into a new crop.
+                    "translated_crop": bool(elem.get("source_crop_image_key")),
+                },
             )
         )
 

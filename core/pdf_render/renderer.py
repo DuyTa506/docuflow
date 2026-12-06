@@ -341,7 +341,8 @@ def _draw_passthrough(
     """Draw non-body regions. Returns table fit aggregate when a table is redrawn."""
     img = _load_image_bytes(region)
     if region.role in {"figure"} or region.label in FIGURE_LABELS:
-        if img and allow_figure_crop:
+        # A copied page already holds the figure, unless its words were translated.
+        if img and (allow_figure_crop or region.extra.get("translated_crop")):
             _insert_image(page, region.bbox, img)
         return None
     if region.role == "table" or "<table" in (region.text or "").lower():

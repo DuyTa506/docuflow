@@ -311,6 +311,8 @@ def block_to_translated_element(block: TranslationBlock, text: str) -> dict:
     }
     if base.get("crop_image_key"):
         out["crop_image_key"] = base["crop_image_key"]
+    if base.get("source_crop_image_key"):  # a figure whose words were translated
+        out["source_crop_image_key"] = base["source_crop_image_key"]
     if base.get("crop_image_base64"):
         out["crop_image_base64"] = base["crop_image_base64"]
     return out
