@@ -7,7 +7,7 @@ Returns the same item shape as GET /api/v2/documents (DocumentListItem).
 
 from typing import List, Optional, Set, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from data.db_models import (
@@ -18,6 +18,7 @@ from data.db_models import (
     Task,
     Translation,
 )
+from services.document_review_service import review_fields
 from utils.digest_format import document_display_title
 
 
@@ -34,12 +35,15 @@ class SearchService:
         offset: int = 0,
         user_id: Optional[str] = None,
         is_admin: bool = False,
+        review_status: Optional[str] = None,
+        sync_status: Optional[str] = None,
     ) -> dict:
         """
         Search across specified fields.
 
         *search_in* can include: ``title``, ``content``, ``keywords``, ``translations``.
-        Defaults to all four.
+        Defaults to all four. ``review_status`` / ``sync_status`` narrow every field's
+        matches (the library-sync page: approved, optionally only synced).
 
         Returns ``{"items": [...], "total": int, "query": str}`` where each item
         matches ``DocumentListItem`` (+ optional ``snippet``, ``match_field``).
@@ -61,7 +65,11 @@ class SearchService:
 
         # 1. Title search
         if "title" in search_in:
-            q = db.query(Document).filter(Document.title.ilike(pattern))
+            # The list shows the book's own title; Document.title is the filename stem.
+            book_title = Document.bibliographic_metadata["title_display"].as_string()
+            q = db.query(Document).filter(
+                or_(Document.title.ilike(pattern), book_title.ilike(pattern))
+            )
             if visible_ids is not None:
                 q = q.filter(Document.user_id == user_id)
             for d in q.all():
@@ -136,6 +144,15 @@ class SearchService:
                 matches.append((t.document_id, snippet, "translations"))
                 seen_ids.add(t.document_id)
 
+        if review_status or sync_status:
+            status_q = db.query(Document.id)
+            if review_status:
+                status_q = status_q.filter(Document.review_status == review_status)
+            if sync_status:
+                status_q = status_q.filter(Document.sync_status == sync_status)
+            wanted = {row[0] for row in status_q.all()}
+            matches = [m for m in matches if m[0] in wanted]
+
         total = len(matches)
         page_matches = matches[offset : offset + limit]
         items = self._build_list_items(db, page_matches)
@@ -188,6 +205,7 @@ class SearchService:
                     "processing_status": d.processing_status,
                     "source_language": d.source_language,
                     "created_at": d.created_at.isoformat() if d.created_at else None,
+                    **review_fields(d),
                     "task_summary": task_summary_map.get(d.id) or None,
                     "snippet": snippet,
                     "match_field": match_field,

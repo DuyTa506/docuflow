@@ -30,6 +30,8 @@ from api.schemas import (
     DocumentUploadResponse,
     ElementListItem,
     PageListItem,
+    ReviewStatus,
+    SyncStatus,
     TaskSubmittedResponse,
 )
 from config.settings import settings
@@ -246,11 +248,16 @@ async def cancel_extraction(
 async def list_documents(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
+    review_status: Optional[ReviewStatus] = Query(None, description="PENDING | APPROVED"),
+    sync_status: Optional[SyncStatus] = Query(None, description="NOT_SYNCED | SYNCED"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """
     List documents (paginated).
+
+    ``review_status`` / ``sync_status`` filter the list — the library-sync page
+    asks for ``review_status=APPROVED`` and, optionally, ``sync_status=SYNCED``.
 
     Visibility rules:
     - ADMIN  → sees all documents from all users
@@ -264,12 +271,13 @@ async def list_documents(
     repo = DocumentRepository(db)
     offset = (page - 1) * limit
 
+    filters = {"review_status": review_status, "sync_status": sync_status}
     if user.role == "ADMIN":
-        docs = repo.list(limit=limit, offset=offset)
-        total = repo.count()
+        docs = repo.list(limit=limit, offset=offset, **filters)
+        total = repo.count(**filters)
     else:
-        docs = repo.list_for_user(user.id, limit=limit, offset=offset)
-        total = repo.count_for_user(user.id)
+        docs = repo.list_for_user(user.id, limit=limit, offset=offset, **filters)
+        total = repo.count_for_user(user.id, **filters)
 
     total_pages = math.ceil(total / limit) if total > 0 else 1
 

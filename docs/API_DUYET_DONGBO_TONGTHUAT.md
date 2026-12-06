@@ -34,6 +34,32 @@ Danh sách (`GET /documents`), chi tiết (`GET /documents/{id}`) và tìm kiế
 - Sửa tên sách: `PATCH .../digest` với `{"bibliographic": {"title_display": "..."}}`;
   danh sách cập nhật theo ngay.
 
+## Trang đồng bộ: lọc tài liệu đã duyệt / đã đồng bộ
+
+Không có endpoint riêng: danh sách và tìm kiếm nhận thêm 2 tham số lọc, nên trang
+đồng bộ dùng lại đúng các tiêu chí tìm kiếm đang có.
+
+| Tham số | Giá trị | |
+|---|---|---|
+| `review_status` | `APPROVED` \| `PENDING` | Trang đồng bộ luôn gửi `APPROVED` |
+| `sync_status` | `SYNCED` \| `NOT_SYNCED` | Bỏ trống = tất cả; `SYNCED` = chỉ cái đã đồng bộ |
+
+Giá trị khác 4 giá trị trên trả `422`.
+
+```
+# Chưa nhập từ khoá
+GET /api/v2/documents?review_status=APPROVED                      # tất cả đã duyệt
+GET /api/v2/documents?review_status=APPROVED&sync_status=SYNCED   # chỉ cái đã đồng bộ
+
+# Có từ khoá — giữ nguyên search_in / language / page / limit như trang tìm kiếm
+GET /api/v2/search?q=power&review_status=APPROVED
+GET /api/v2/search?q=power&search_in=title,keywords&review_status=APPROVED&sync_status=SYNCED
+```
+
+Mỗi phần tử trả về như danh sách tài liệu (có `display_title`, `review_status`,
+`sync_status`, `library_record_id`). Tìm theo `title` nay khớp cả tên sách
+(`display_title`), không chỉ tên file.
+
 ## Trạng thái
 
 | Trường | Giá trị | Ý nghĩa |

@@ -203,6 +203,10 @@ class DocumentUploadResponse(BaseModel):
     extract_task_id: Optional[str] = None
 
 
+ReviewStatus = Literal["PENDING", "APPROVED"]
+SyncStatus = Literal["NOT_SYNCED", "SYNCED"]
+
+
 class DocumentDetailResponse(BaseModel):
     id: str
     title: str
