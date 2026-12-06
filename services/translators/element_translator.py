@@ -7,6 +7,7 @@ from typing import Awaitable, Callable, List, Optional
 from config.settings import settings
 from core.pageindex.enrichment.translator import StructuredTranslator
 from services.translators._parallel import ProgressCallback, run_parallel
+from services.translators.figure_text import FIGURE_LABELS
 from utils.translation_elements import (
     flatten_translated_elements,
     is_heading_label,
@@ -17,8 +18,10 @@ from utils.translation_elements import (
 class ElementTranslator:
     """Translate each layout element; preserve bbox, label, and reading order."""
 
-    def __init__(self, translator: StructuredTranslator):
+    def __init__(self, translator: StructuredTranslator, *, figure_text=None):
         self.translator = translator
+        # FigureTextTranslator (or None): translates the words drawn inside figures.
+        self.figure_text = figure_text
 
     async def translate_payloads(
         self,
@@ -44,6 +47,8 @@ class ElementTranslator:
         label = payload.get("label") or "text"
         source_text = (payload.get("text_content") or "").strip()
         out = dict(payload)
+        if self.figure_text is not None and label.lower() in FIGURE_LABELS:
+            out = await self.figure_text.translate(out)
 
         if should_skip_label(label) or not source_text:
             return out

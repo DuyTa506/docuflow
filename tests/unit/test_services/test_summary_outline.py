@@ -168,6 +168,7 @@ class TestProceedingsAbstractCountsItsPapers:
 
         await svc.compose_document_summary(llm, tree, doc_kind=PROCEEDINGS)
 
-        prompt = llm.chat_completion.await_args.args[0]
+        # the composition call, not the length pass that may follow it
+        prompt = llm.chat_completion.await_args_list[0].args[0]
         assert "exactly 13 papers" in prompt
         assert "57 parts" not in prompt

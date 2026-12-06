@@ -203,9 +203,17 @@ class DocumentUploadResponse(BaseModel):
     extract_task_id: Optional[str] = None
 
 
+ReviewStatus = Literal["PENDING", "APPROVED"]
+SyncStatus = Literal["NOT_SYNCED", "SYNCED"]
+
+
 class DocumentDetailResponse(BaseModel):
     id: str
     title: str
+    display_title: Optional[str] = Field(
+        default=None,
+        description="Book title from the digest («Gốc (Việt)»); null when none was found",
+    )
     original_filename: Optional[str] = None
     source_language: Optional[str] = None
     format: Optional[str] = None
@@ -215,6 +223,10 @@ class DocumentDetailResponse(BaseModel):
     user_id: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+    review_status: str = "PENDING"
+    sync_status: str = "NOT_SYNCED"
+    library_record_id: Optional[str] = None
+    digest_length: str = Field(default="concise", description="short | concise | detailed")
 
 
 class DocumentTextResponse(BaseModel):
@@ -382,12 +394,20 @@ class DocumentListItem(BaseModel):
 
     id: str
     title: str
+    display_title: Optional[str] = Field(
+        default=None,
+        description="Book title from the digest («Gốc (Việt)»); null when none was found",
+    )
     original_filename: Optional[str] = None
     format: Optional[str] = None
     total_pages: int
     processing_status: str
     source_language: Optional[str] = None
     created_at: Optional[str] = None
+    review_status: str = "PENDING"
+    sync_status: str = "NOT_SYNCED"
+    library_record_id: Optional[str] = None
+    digest_length: str = Field(default="concise", description="short | concise | detailed")
     task_summary: Optional[Dict[str, str]] = Field(
         default=None,
         description=(

@@ -255,6 +255,12 @@ class TestBibliographicTitle:
         assert "Đạn đạo học" in prompt
 
     @pytest.mark.asyncio
+    async def test_no_title_found_stays_empty_instead_of_the_filename(self):
+        result, _ = await self._run({"authors": "A. Author"})
+
+        assert result["title_display"] == ""
+
+    @pytest.mark.asyncio
     async def test_an_old_style_title_display_answer_still_works(self):
         result, _ = await self._run({"title_display": "Radar (Ra-đa)"})
 

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 _LATEX_INLINE = re.compile(r"(?<!\$)\$(?!\$)(.+?)(?<!\$)\$(?!\$)", re.DOTALL)
@@ -58,15 +59,17 @@ _LATEX_COMMAND_UNICODE = {
     r"\,": " ",
 }
 _LATEX_CMD_RE = re.compile(r"\\[a-zA-Z]+")
+# Only a doubled pair: "}}" also closes two nested groups, as in \frac{1}{f_{s}}.
+_DOUBLED_BRACES_RE = re.compile(r"\{\{([^{}]*)\}\}")
 
 
 def sanitize_latex_fragment(text: str) -> str:
     """Clean OCR LaTeX noise: collapse doubled braces (``{{x}}`` -> ``{x}``)."""
     t = (text or "").strip()
     prev = None
-    while prev != t and ("{{" in t or "}}" in t):
+    while prev != t:
         prev = t
-        t = t.replace("{{", "{").replace("}}", "}")
+        t = _DOUBLED_BRACES_RE.sub(r"{\1}", t)
     return t.strip()
 
 
@@ -119,7 +122,7 @@ _SUBSCRIPT_MAP = str.maketrans(
 )
 _SUPERSCRIPT_MAP = str.maketrans("0123456789+-=()ni", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿⁱ")
 _SCRIPT_RE = re.compile(r"([_^])(?:\{([^{}]*)\}|(\\?[A-Za-z0-9]))")
-_FRAC_RE = re.compile(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
+_COMPOUND_RE = re.compile(r"[+\-=/\s]|\\cdot|\\times")
 _TEXT_CMD_RE = re.compile(r"\\(?:text|mathrm|mathit|mathbf|operatorname|mathcal)\s*\{([^{}]*)\}")
 _INLINE_PAREN_SPAN = re.compile(r"\\\((.+?)\\\)", re.DOTALL)
 
@@ -135,16 +138,75 @@ def _script(match: re.Match) -> str:
     return f"{kind}{body}"
 
 
+def _braced_arg(s: str, i: int) -> tuple[str, int] | None:
+    """The ``{...}`` group starting at or after ``i`` (spaces skipped), and the index past it."""
+    while i < len(s) and s[i] == " ":
+        i += 1
+    if i >= len(s) or s[i] != "{":
+        return None
+    depth = 0
+    for j in range(i, len(s)):
+        depth += {"{": 1, "}": -1}.get(s[j], 0)
+        if depth == 0:
+            return s[i + 1 : j], j + 1
+    return None
+
+
+def _grouped(arg: str) -> str:
+    arg = arg.strip()
+    return f"({arg})" if _COMPOUND_RE.search(arg) else arg
+
+
+def _flatten_fractions(s: str) -> str:
+    """``\\frac{a+b}{c}`` -> ``(a+b)/c`` and ``\\sqrt{x+1}`` -> ``√(x+1)``, nested ones too.
+
+    The rightmost command is rewritten first: nothing nested in its arguments is left.
+    """
+    limit = len(s)
+    while True:
+        at = max(s.rfind("\\frac", 0, limit), s.rfind("\\sqrt", 0, limit))
+        if at < 0:
+            return s
+        is_frac = s.startswith("\\frac", at)
+        first = _braced_arg(s, at + 5)
+        second = _braced_arg(s, first[1]) if first and is_frac else None
+        if first is None or (is_frac and second is None):
+            limit = at  # malformed (or \\sqrt[n]): the generic cleanup handles it
+            continue
+        limit = len(s)
+        if is_frac:
+            out, end = f"{_grouped(first[0])}/{_grouped(second[0])}", second[1]
+        else:
+            out, end = f"\u221a{_grouped(first[0])}", first[1]
+        s = s[:at] + out + s[end:]
+
+
+# Combining marks for accents; NFC then gives Ŝ, ẋ where a precomposed letter exists.
+_ACCENTS = {"hat": "\u0302", "dot": "\u0307", "ddot": "\u0308", "bar": "\u0304", "tilde": "\u0303"}
+_ACCENT_RE = re.compile(r"\\(hat|ddot|dot|bar|tilde)\s*(?:\{([^{}]*)\}|(\w))")
+# Operators that bind to the next symbol: "\partial S" reads "∂S", not "∂ S".
+_PREFIX_OPS_RE = re.compile(r"\\(partial|nabla)(?![A-Za-z])\s*")
+_PREFIX_OPS = {"partial": "\u2202", "nabla": "\u2207"}
+
+
+def _accent(m: re.Match) -> str:
+    base = m.group(2) if m.group(2) is not None else m.group(3)
+    return base + _ACCENTS[m.group(1)]
+
+
 def latex_to_plain(fragment: str) -> str:
     """Readable Unicode for a LaTeX fragment, for surfaces that cannot typeset math."""
     s = sanitize_latex_fragment(fragment)
+    # Before \mathrm{..} goes: "\partial\mathrm{S}" would read as a command "\partialS".
+    s = _PREFIX_OPS_RE.sub(lambda m: _PREFIX_OPS[m.group(1)], s)
     s = _TEXT_CMD_RE.sub(r"\1", s)
-    s = _FRAC_RE.sub(r"\1/\2", s)
+    s = _ACCENT_RE.sub(_accent, s)
+    s = _flatten_fractions(s)
     s = replace_latex_commands(s)
     s = _SCRIPT_RE.sub(_script, s)
     s = _LATEX_CMD_RE.sub(lambda m: m.group(0)[1:], s)
     s = s.replace("{", "").replace("}", "").replace("\\", "")
-    return " ".join(s.split())
+    return unicodedata.normalize("NFC", " ".join(s.split()))
 
 
 def inline_math_to_plain(text: str) -> str:
@@ -155,6 +217,27 @@ def inline_math_to_plain(text: str) -> str:
     return _LATEX_INLINE.sub(
         lambda m: latex_to_plain(m.group(1)) if looks_like_math(m.group(1)) else m.group(0), out
     )
+
+
+def split_formula_row(text: str) -> tuple[str, str] | None:
+    """``(label, math)`` of a "label: \\( x = … \\)" row: text ending in an equation.
+
+    Handbooks list formulas this way, one per row; prose that merely mentions
+    ``$x = 2$`` mid-sentence does not end with it. None for anything else.
+    """
+    t = (text or "").strip()
+    pattern = _INLINE_PAREN_SPAN if t.endswith("\\)") else _LATEX_INLINE if t.endswith("$") else None
+    spans = list(pattern.finditer(t)) if pattern else []
+    if not spans or spans[-1].end() != len(t):
+        return None
+    body = spans[-1].group(1)
+    if "=" not in body or not looks_like_math(body):
+        return None
+    return t[: spans[-1].start()].strip(), spans[-1].group(0)
+
+
+def is_formula_row(text: str) -> bool:
+    return split_formula_row(text) is not None
 
 
 def normalize_latex_delimiters(text: str) -> str:

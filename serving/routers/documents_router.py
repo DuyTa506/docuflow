@@ -30,18 +30,22 @@ from api.schemas import (
     DocumentUploadResponse,
     ElementListItem,
     PageListItem,
+    ReviewStatus,
+    SyncStatus,
     TaskSubmittedResponse,
 )
 from config.settings import settings
 from data.db_models import Task, User
 from data.repositories import DocumentRepository
 from data.repositories.document_repo import delete_document_cascade
+from services.document_review_service import review_fields
 from services.document_service import DocumentService
 from services.export_service import export_service
 from services.pipeline.temporal_client import (
     cancel_extraction_workflow,
     terminate_document_workflows,
 )
+from utils.digest_format import document_display_title, normalize_digest_length
 from utils.file_download import build_bytes_file_response, build_stored_file_response
 from utils.file_upload import extract_text_from_upload
 from utils.upload_convert import UPLOAD_EXTENSIONS, convert_upload
@@ -244,11 +248,16 @@ async def cancel_extraction(
 async def list_documents(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
+    review_status: Optional[ReviewStatus] = Query(None, description="PENDING | APPROVED"),
+    sync_status: Optional[SyncStatus] = Query(None, description="NOT_SYNCED | SYNCED"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """
     List documents (paginated).
+
+    ``review_status`` / ``sync_status`` filter the list — the library-sync page
+    asks for ``review_status=APPROVED`` and, optionally, ``sync_status=SYNCED``.
 
     Visibility rules:
     - ADMIN  → sees all documents from all users
@@ -262,12 +271,13 @@ async def list_documents(
     repo = DocumentRepository(db)
     offset = (page - 1) * limit
 
+    filters = {"review_status": review_status, "sync_status": sync_status}
     if user.role == "ADMIN":
-        docs = repo.list(limit=limit, offset=offset)
-        total = repo.count()
+        docs = repo.list(limit=limit, offset=offset, **filters)
+        total = repo.count(**filters)
     else:
-        docs = repo.list_for_user(user.id, limit=limit, offset=offset)
-        total = repo.count_for_user(user.id)
+        docs = repo.list_for_user(user.id, limit=limit, offset=offset, **filters)
+        total = repo.count_for_user(user.id, **filters)
 
     total_pages = math.ceil(total / limit) if total > 0 else 1
 
@@ -291,12 +301,15 @@ async def list_documents(
         DocumentListItem(
             id=d.id,
             title=d.title,
+            display_title=document_display_title(d),
             original_filename=d.original_filename,
             format=d.format,
             total_pages=d.total_pages,
             processing_status=d.processing_status,
             source_language=d.source_language,
             created_at=d.created_at.isoformat() if d.created_at else None,
+            **review_fields(d),
+            digest_length=normalize_digest_length(getattr(d, "digest_length", None)),
             task_summary=task_summary_map.get(d.id) or None,
         )
         for d in docs
@@ -329,6 +342,7 @@ async def get_document(
     return DocumentDetailResponse(
         id=doc.id,
         title=doc.title,
+        display_title=document_display_title(doc),
         original_filename=doc.original_filename,
         source_language=doc.source_language,
         format=doc.format,
@@ -338,6 +352,8 @@ async def get_document(
         user_id=doc.user_id,
         created_at=doc.created_at.isoformat() if doc.created_at else None,
         updated_at=doc.updated_at.isoformat() if doc.updated_at else None,
+        **review_fields(doc),
+        digest_length=normalize_digest_length(getattr(doc, "digest_length", None)),
     )
 
 

@@ -52,7 +52,7 @@ def _to_user_response(user: User) -> UserResponse:
 
 @router.post("/register", response_model=UserResponse, status_code=201)
 async def register(body: RegisterRequest, db: Session = Depends(get_db)):
-    """Register a new user. Librarians start in PENDING_APPROVAL status."""
+    """Register a new user. Accounts start PENDING_APPROVAL until an admin activates them."""
     try:
         user = _auth.register_user(
             db,

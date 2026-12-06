@@ -20,7 +20,7 @@ if ! sudo -v; then
 fi
 
 # Reverse dependency order: workers → backend → infra
-for unit in docuflow-extraction-worker docuflow-temporal-worker docuflow-backend docuflow-infra; do
+for unit in docuflow-extraction-worker docuflow-temporal-worker docuflow-backend docuflow-ocr docuflow-infra; do
   if [[ -f "/etc/systemd/system/${unit}.service" ]]; then
     info "Stopping and disabling $unit…"
     sudo systemctl stop "${unit}.service"

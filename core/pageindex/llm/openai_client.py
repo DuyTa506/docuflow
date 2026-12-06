@@ -11,6 +11,8 @@ from typing import Dict, List, Optional, Tuple
 import tiktoken
 from openai import AsyncOpenAI
 
+from utils.output_script import foreign_script_logit_bias
+
 from .llm_client_base import BaseLLMClient
 
 
@@ -70,6 +72,16 @@ class OpenAIClient(BaseLLMClient):
             # Fallback to cl100k_base for unknown models
             self.encoding = tiktoken.get_encoding("cl100k_base")
 
+    def _extra_body(self, kwargs: dict) -> dict:
+        """Request extras: reasoning off (it drains tokens), and the foreign-script
+        ban while a digest stage writes Vietnamese (utils/output_script.py)."""
+        extra: dict = kwargs.pop("extra_body", {})
+        extra.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        bias = foreign_script_logit_bias(self.model)
+        if bias and "logit_bias" not in extra and "logit_bias" not in kwargs:
+            extra["logit_bias"] = bias
+        return extra
+
     async def chat_completion(
         self, prompt: str, chat_history: Optional[List[Dict[str, str]]] = None, **kwargs
     ) -> str:
@@ -90,9 +102,7 @@ class OpenAIClient(BaseLLMClient):
             messages.extend(chat_history)
         messages.append({"role": "user", "content": prompt})
 
-        # Call API — always disable reasoning/thinking to avoid token drain
-        extra: dict = kwargs.pop("extra_body", {})
-        extra.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        extra = self._extra_body(kwargs)
         async with self._semaphore:
             response = await self.client.chat.completions.create(
                 model=self.model,
@@ -123,9 +133,7 @@ class OpenAIClient(BaseLLMClient):
             messages.extend(chat_history)
         messages.append({"role": "user", "content": prompt})
 
-        # Call API — always disable reasoning/thinking to avoid token drain
-        extra: dict = kwargs.pop("extra_body", {})
-        extra.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        extra = self._extra_body(kwargs)
         async with self._semaphore:
             response = await self.client.chat.completions.create(
                 model=self.model,

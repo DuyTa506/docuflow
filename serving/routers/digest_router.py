@@ -7,6 +7,7 @@ GET  /api/v2/documents/{id}/digest/admin    → read "Thông tin quản trị CS
 PUT  /api/v2/documents/{id}/digest/admin    → set it
 GET  /api/v2/documents/{id}/digest/termbase → domain profile + the term table
 PUT  /api/v2/documents/{id}/digest/termbase → correct the term table
+PATCH /api/v2/documents/{id}/digest         → correct digest fields by hand
 """
 
 import asyncio
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from api.dependencies import get_authorized_document, get_current_user, get_db
 from data.db_models import Document, User
+from services.digest_edit_service import DigestEditRefused, apply_digest_edit
 from services.digest_renderer import DigestRenderer
 from services.digest_service import DigestService, digest_to_dict
 from services.export_service import export_service
@@ -54,6 +56,31 @@ async def get_digest(
         raise HTTPException(status_code=404, detail=str(exc))
 
     return digest_to_dict(digest)
+
+
+@router.patch("/{document_id}/digest")
+async def edit_digest(
+    document_id: str,
+    body: dict = Body(
+        ...,
+        description=(
+            "Any of: bibliographic (object, merged), abstract (string), chapters "
+            "([{number,title_vi,title_original,content}]), keywords ([string | "
+            "{keyword,display}]), usage_scope (object of string lists, merged), "
+            "research_directions ([string]). A list replaces the stored list."
+        ),
+    ),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """Correct the digest by hand; returns the digest as it now assembles."""
+    doc = get_authorized_document(document_id, _user, db)
+    try:
+        apply_digest_edit(db, doc, body)
+    except DigestEditRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    export_service.invalidate_digest_export(document_id)
+    return digest_to_dict(_digest_svc.assemble(db, document_id))
 
 
 # ── Admin block ──────────────────────────────────────────────────────

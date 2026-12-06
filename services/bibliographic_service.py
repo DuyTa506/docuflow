@@ -22,12 +22,16 @@ _IMPRINT_RE = re.compile(
 )
 IMPRINT_SEARCH_CHARS = 60000
 IMPRINT_EXCERPT_CHARS = 3000
+# Vendor manuals print their imprint on the back cover, not after the title page.
+IMPRINT_TAIL_CHARS = 5000
 
 
 def front_matter_excerpt(text: str, max_chars: int = 12000) -> str:
-    """The first ``max_chars`` plus the imprint page when it lies further in."""
+    """The first ``max_chars`` plus the imprint page when it lies further in or at the end."""
     head = text[:max_chars]
     imprint = _IMPRINT_RE.search(text, max_chars, IMPRINT_SEARCH_CHARS)
+    if not imprint:
+        imprint = _IMPRINT_RE.search(text, max(max_chars, len(text) - IMPRINT_TAIL_CHARS))
     if not imprint:
         return head
     start = text.rfind("\n", max_chars, imprint.start()) + 1 or imprint.start()
@@ -73,7 +77,6 @@ class BibliographicService(BaseTaskService):
             if not doc:
                 raise ValueError("Document not found")
             default_pages = doc.total_pages
-            doc_title = doc.title or ""
             source_language = doc.source_language or ""
 
         excerpt = self._read_front_matter(document_id)
@@ -140,7 +143,8 @@ class BibliographicService(BaseTaskService):
         except Exception:
             meta = {}
 
-        defaults = bibliographic_defaults(title=doc_title, pages=default_pages)
+        # No title found stays empty: doc.title is the filename stem, not the book's title.
+        defaults = bibliographic_defaults(pages=default_pages)
         for key in defaults:
             val = meta.get(key)
             if val is not None and str(val).strip():
@@ -153,8 +157,6 @@ class BibliographicService(BaseTaskService):
                 str(meta.get("title_en") or ""),
                 source_language,
             )
-        if not defaults["title_display"]:
-            defaults["title_display"] = doc_title
 
         self._progress(task_id, 90, "Đang lưu metadata")
         with db_manager.session() as db:

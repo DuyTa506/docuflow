@@ -41,3 +41,43 @@ class TestStartAnalysisExtractionPrecondition:
             resp = client.post("/api/v2/documents/DOC_001/analysis")
         assert resp.status_code == 200
         assert resp.json()["task_id"] == "TASK_1"
+
+
+# The digest length (short / concise / detailed) is stored on the document when
+# the digest starts; see tests/unit/test_services/test_digest_length.py.
+def _doc_with_length(status="EXTRACTED"):
+    d = MagicMock()
+    d.id = "DOC_001"
+    d.processing_status = status
+    d.digest_length = None
+    return d
+
+
+class TestStartingTheDigest:
+    def _post(self, client, doc, **kw):
+        with (
+            patch("serving.routers.analysis_router.get_authorized_document", return_value=doc),
+            patch(
+                "serving.routers.analysis_router.submit_digest",
+                new=AsyncMock(return_value=("wf-1", "TASK_1", False)),
+            ),
+        ):
+            return client.post("/api/v2/documents/DOC_001/analysis", **kw)
+
+    def test_the_chosen_length_is_stored_on_the_document(self, client):
+        doc = _doc_with_length()
+
+        resp = self._post(client, doc, json={"length": "detailed"})
+
+        assert resp.status_code == 200
+        assert doc.digest_length == "detailed"
+
+    def test_no_body_keeps_the_documents_length(self, client):
+        doc = _doc_with_length()
+        doc.digest_length = "short"
+
+        assert self._post(client, doc).status_code == 200
+        assert doc.digest_length == "short"
+
+    def test_an_unknown_length_is_rejected(self, client):
+        assert self._post(client, _doc_with_length(), json={"length": "huge"}).status_code == 422

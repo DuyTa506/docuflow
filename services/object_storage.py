@@ -5,6 +5,7 @@ from __future__ import annotations
 import mimetypes
 import os
 import tempfile
+from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -66,17 +67,35 @@ class ObjectStorage:
         )
         return key
 
+    def _stat(self, key: str):
+        """stat_object; a miss on an archived document restores it and asks again."""
+        try:
+            return self._client.stat_object(self.bucket, key)
+        except S3Error:
+            if not _restore_archived(self, key):
+                raise
+            return self._client.stat_object(self.bucket, key)
+
+    def _open(self, key: str, **kwargs):
+        """get_object, with the same restore-on-miss as ``_stat``."""
+        try:
+            return self._client.get_object(self.bucket, key, **kwargs)
+        except S3Error:
+            if not _restore_archived(self, key):
+                raise
+            return self._client.get_object(self.bucket, key, **kwargs)
+
     def exists(self, key: str) -> bool:
         if not key:
             return False
         try:
-            self._client.stat_object(self.bucket, key)
+            self._stat(key)
             return True
         except S3Error:
             return False
 
     def get_bytes(self, key: str) -> bytes:
-        response = self._client.get_object(self.bucket, key)
+        response = self._open(key)
         try:
             return response.read()
         finally:
@@ -84,10 +103,10 @@ class ObjectStorage:
             response.release_conn()
 
     def get_stream(self, key: str) -> BinaryIO:
-        return self._client.get_object(self.bucket, key)
+        return self._open(key)
 
     def stat_size(self, key: str) -> int:
-        return int(self._client.stat_object(self.bucket, key).size)
+        return int(self._stat(key).size)
 
     def iter_stream(
         self,
@@ -102,7 +121,7 @@ class ObjectStorage:
             kwargs["offset"] = offset
         if length is not None:
             kwargs["length"] = length
-        response = self._client.get_object(self.bucket, key, **kwargs)
+        response = self._open(key, **kwargs)
         try:
             while True:
                 chunk = response.read(chunk_size)
@@ -116,10 +135,17 @@ class ObjectStorage:
     def delete(self, key: str) -> None:
         if not key:
             return
+        _restore_archived(self, key)  # else the archived copy comes back on the next read
         try:
             self._client.remove_object(self.bucket, key)
         except S3Error:
             pass
+
+    def list_with_mtime(self, prefix: str = "") -> list[tuple[str, datetime]]:
+        return [
+            (obj.object_name, obj.last_modified)
+            for obj in self._client.list_objects(self.bucket, prefix=prefix, recursive=True)
+        ]
 
     def list_keys(self, prefix: str = "") -> list[str]:
         return [
@@ -130,6 +156,9 @@ class ObjectStorage:
     def delete_prefix(self, prefix: str) -> None:
         if not prefix:
             return
+        from services import cache_archive
+
+        cache_archive.before_delete_prefix(self, prefix)
         for obj in self._client.list_objects(self.bucket, prefix=prefix, recursive=True):
             self._client.remove_object(self.bucket, obj.object_name)
 
@@ -162,6 +191,13 @@ class ObjectStorage:
         if not path_or_key or not os.path.isfile(path_or_key):
             raise FileNotFoundError(f"File not found: {path_or_key}")
         return path_or_key
+
+
+def _restore_archived(storage: ObjectStorage, key: str) -> bool:
+    """The key's document may sit in the HDD archive: bring it back."""
+    from services import cache_archive
+
+    return cache_archive.restore_for_key(storage, key)
 
 
 @lru_cache

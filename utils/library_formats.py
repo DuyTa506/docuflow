@@ -50,7 +50,8 @@ def _bib(digest, key: str) -> str:
 
 
 def _title(digest) -> str:
-    return _bib(digest, "title_display") or (digest.title or "").strip()
+    # Not digest.title: that is the filename stem, not the book's title.
+    return _bib(digest, "title_display")
 
 
 def _keywords(digest) -> List[str]:

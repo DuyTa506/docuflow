@@ -159,6 +159,26 @@ class TestResults:
         assert res["Title"] is None and res["DigestJson"] is None
         assert _rows(sink, "DocuFlowChapter") == []
 
+    def test_resync_of_the_same_library_record_updates_it(self, sink):
+        """The library record id is the key: a second push (a later job for the
+        same record) replaces the first one's rows instead of adding more."""
+        first = _job(status="COMPLETED")
+        sink.write(first, _result(first, chapters=3))
+        second = _job(job_id="JOB_009", status="COMPLETED")
+        sink.write(second, _result(second, chapters=1))
+
+        (res,) = _rows(sink, "DocuFlowResult")
+        assert res["JobId"] == "JOB_009" and res["ExternalId"] == "LIB-2024-0042"
+        assert {c["JobId"] for c in _rows(sink, "DocuFlowChapter")} == {"JOB_009"}
+        assert {k["JobId"] for k in _rows(sink, "DocuFlowKeyword")} == {"JOB_009"}
+
+    def test_results_without_a_library_id_are_kept_apart(self, sink):
+        a = _job(external_id=None, status="COMPLETED")
+        b = _job(job_id="JOB_009", external_id=None, status="COMPLETED")
+        sink.write(a, _result(a))
+        sink.write(b, _result(b))
+        assert len(_rows(sink, "DocuFlowResult")) == 2
+
 
 def test_ddl_declares_every_column_the_sink_writes(sink):
     ddl = DDL.read_text(encoding="utf-8")

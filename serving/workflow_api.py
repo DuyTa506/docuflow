@@ -34,19 +34,29 @@ from serving.routers import (
 from serving.routers.analysis_router import router as analysis_router
 from serving.routers.digest_router import router as digest_router
 from serving.routers.integration_router import router as integration_router
+from serving.routers.review_router import router as review_router
 from serving.spa import mount_spa
 
 # ── Create FastAPI app ──────────────────────────────────────────────
 
-_prod = os.environ.get("DOCUFLOW_PROD", "").strip().lower() in ("1", "true", "yes")
+def _flag(env, name: str) -> bool:
+    return env.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def _api_docs_enabled(env=os.environ) -> bool:
+    """Swagger is off in production; DOCUFLOW_API_DOCS=1 turns it back on."""
+    return not _flag(env, "DOCUFLOW_PROD") or _flag(env, "DOCUFLOW_API_DOCS")
+
+
+_docs = _api_docs_enabled()
 
 workflow_app = FastAPI(
     title="DocuFlow API",
     description="OCR processing + library management AI services",
     version="2.0.0",
-    docs_url=None if _prod else "/docs",
-    redoc_url=None if _prod else "/redoc",
-    openapi_url=None if _prod else "/openapi.json",
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
 )
 
 
@@ -61,6 +71,9 @@ def _cors_origins() -> list[str]:
 # The SPA is served from this origin, so by default no other origin is granted
 # anything. CORS_ALLOW_ORIGINS opts specific origins in.
 
+# Fe-Library's interceptor sends ngrok-skip-browser-warning on every request.
+CORS_ALLOW_HEADERS = ["Authorization", "Content-Type", "X-API-Key", "ngrok-skip-browser-warning"]
+
 _origins = _cors_origins()
 if _origins:
     workflow_app.add_middleware(
@@ -68,7 +81,7 @@ if _origins:
         allow_origins=_origins,
         allow_credentials=_origins != ["*"],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        allow_headers=CORS_ALLOW_HEADERS,
     )
 
 workflow_app.add_middleware(NulByteGuard)
@@ -116,6 +129,7 @@ for _router in [
     pipeline_router,
     events_router,
     integration_router,
+    review_router,
 ]:
     workflow_app.include_router(_router)
 

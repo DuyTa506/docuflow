@@ -38,24 +38,47 @@ class DocumentRepository:
         """Return document by ID or None."""
         return self.db.query(Document).filter(Document.id == document_id).first()
 
-    def list(self, limit: int = 50, offset: int = 0) -> List[Document]:
+    def _query(self, review_status: Optional[str], sync_status: Optional[str]):
+        q = self.db.query(Document)
+        if review_status:
+            q = q.filter(Document.review_status == review_status)
+        if sync_status:
+            q = q.filter(Document.sync_status == sync_status)
+        return q
+
+    def list(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        review_status: Optional[str] = None,
+        sync_status: Optional[str] = None,
+    ) -> List[Document]:
         """Paginated list of ALL documents, newest first (admin use)."""
         return (
-            self.db.query(Document)
+            self._query(review_status, sync_status)
             .order_by(Document.created_at.desc())
             .limit(limit)
             .offset(offset)
             .all()
         )
 
-    def count(self) -> int:
+    def count(
+        self, review_status: Optional[str] = None, sync_status: Optional[str] = None
+    ) -> int:
         """Total count of ALL documents (admin use)."""
-        return self.db.query(Document).count()
+        return self._query(review_status, sync_status).count()
 
-    def list_for_user(self, user_id: str, limit: int = 50, offset: int = 0) -> List[Document]:
+    def list_for_user(
+        self,
+        user_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        review_status: Optional[str] = None,
+        sync_status: Optional[str] = None,
+    ) -> List[Document]:
         """Paginated list of documents belonging to a specific user, newest first."""
         return (
-            self.db.query(Document)
+            self._query(review_status, sync_status)
             .filter(Document.user_id == user_id)
             .order_by(Document.created_at.desc())
             .limit(limit)
@@ -63,9 +86,16 @@ class DocumentRepository:
             .all()
         )
 
-    def count_for_user(self, user_id: str) -> int:
+    def count_for_user(
+        self,
+        user_id: str,
+        review_status: Optional[str] = None,
+        sync_status: Optional[str] = None,
+    ) -> int:
         """Total count of documents belonging to a specific user."""
-        return self.db.query(Document).filter(Document.user_id == user_id).count()
+        return (
+            self._query(review_status, sync_status).filter(Document.user_id == user_id).count()
+        )
 
     def delete_cascade(self, document_id: str) -> bool:
         """Bulk-delete a document and all related rows (fast path for large OCR docs)."""

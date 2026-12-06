@@ -20,6 +20,7 @@ _AUTHORIZED_DOCUMENT_PATCHES = [
     "serving.routers.digest_router.get_authorized_document",
     "serving.routers.tasks_router.get_authorized_document",
     "serving.routers.analysis_router.get_authorized_document",
+    "serving.routers.review_router.get_authorized_document",
 ]
 
 
@@ -37,6 +38,12 @@ def _make_auth_doc(document_id: str, user_id: str = "USR_001"):
     d.file_path = None
     d.created_at = None
     d.updated_at = None
+    d.review_status = "PENDING"
+    d.reviewed_by = None
+    d.reviewed_at = None
+    d.library_record_id = None
+    d.sync_status = "NOT_SYNCED"
+    d.synced_at = None
     return d
 
 

@@ -44,6 +44,27 @@ def no_live_temporal(monkeypatch):
 
 
 @pytest.fixture(scope="session")
+def _unit_db_manager(tmp_path_factory):
+    from data.database import DatabaseManager
+
+    manager = DatabaseManager(f"sqlite:///{tmp_path_factory.mktemp('db') / 'unit.db'}")
+    Base.metadata.create_all(manager.engine)
+    return manager
+
+
+@pytest.fixture(autouse=True)
+def no_live_database(monkeypatch, _unit_db_manager):
+    """Point the global DB manager at an empty SQLite file, never the real Postgres.
+
+    Stages read the latest tree through `get_db_manager()`, so 17 unit tests
+    queried the developer's live database for DOC_001 — passing or failing on
+    whatever it held (and on the .env password). A test that needs rows must
+    create them; one that needs a different manager patches `get_db_manager`.
+    """
+    monkeypatch.setattr("data.database._db_manager", _unit_db_manager)
+
+
+@pytest.fixture(scope="session")
 def test_db_engine():
     """Create in-memory SQLite engine for tests."""
     engine = create_engine("sqlite:///:memory:", echo=False)

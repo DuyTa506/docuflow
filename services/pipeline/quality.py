@@ -8,7 +8,7 @@ from data.db_models import Document, MainContent, Summary, TreeIndex
 from services.digest_service import DigestService
 from services.pipeline.constants import STAGE_LABELS
 from utils.ctdt_catalog import has_entries, load_catalog
-from utils.digest_format import is_chapter_schema
+from utils.digest_format import abstract_sentence_range, is_chapter_schema
 from utils.doc_kind import BOOK, PROCEEDINGS
 
 # The official template lists exactly this many keywords in §2.3.
@@ -25,6 +25,14 @@ def keyword_shortfall(digest: Any) -> Optional[tuple[int, int]]:
 def _entry_field(entry: Any, name: str) -> Any:
     """A §2.2 entry is a ChapterEntry in production and a dict in older callers."""
     return entry.get(name) if isinstance(entry, dict) else getattr(entry, name, None)
+
+
+def abstract_length_warning(count: int, length: Optional[str]) -> Optional[str]:
+    """Warn when §2.1 is well outside the chosen length (same slack as the old 8–20 for 10–15)."""
+    low, high = abstract_sentence_range(length)
+    if count and (count < low - 2 or count > high + 5):
+        return f"Tóm tắt có ~{count} câu (mục tiêu {low}–{high})"
+    return None
 
 
 def build_quality_report(
@@ -107,8 +115,11 @@ def build_quality_report(
             )
         elif not tree_used:
             warnings.append("§2.2 có thể dùng heading fallback thay vì tree-walk")
-        if abstract_sentences and (abstract_sentences < 8 or abstract_sentences > 20):
-            warnings.append(f"Tóm tắt có ~{abstract_sentences} câu (mục tiêu 10–15)")
+        length_warning = abstract_length_warning(
+            abstract_sentences, getattr(doc, "digest_length", None)
+        )
+        if length_warning:
+            warnings.append(length_warning)
         if "bibliographic" in digest.missing:
             warnings.append("§1 thư mục học thiếu tác giả/NXB/ISBN")
         if "main_content" in digest.missing:

@@ -16,19 +16,20 @@ from data.database import get_db_manager
 from data.db_models import MainContent
 from services.base_service import BaseTaskService
 from services.domain_context import (
+    current_digest_length,
     current_domain_clause,
     load_domain_context,
     use_domain_context,
 )
 from services.task_manager import task_manager
-from services.term_consistency import enforce_termbase
+from services.term_consistency import collapse_term_echo, enforce_termbase, fix_stray_script
 from utils.chapter_numbering import (
-    AUX_TITLE_ORIGINAL,
     LEADING_NUMBER_RE,
     split_numbered_heading,
 )
-from utils.domain_profile import termbase_glossary
+from utils.digest_format import chapter_length, normalize_digest_length
 from utils.doc_kind import BOOK, FRONT_MATTER_CHARS, PROCEEDINGS, resolve_doc_kind_async
+from utils.domain_profile import termbase_glossary
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,9 @@ def _load_checkpoint_chapters(main_content_id: Optional[str]) -> dict:
         mc = db.query(MainContent).filter(MainContent.id == main_content_id).first()
         if not mc or not isinstance(mc.details, dict):
             return {}
+        # Chapters written at another digest length are stale, not a resume point.
+        if normalize_digest_length(mc.details.get("digest_length")) != current_digest_length():
+            return {}
         out = {}
         for ch in mc.details.get("chapters") or []:
             if isinstance(ch, dict) and ch.get("resume_key"):
@@ -80,6 +84,7 @@ def _persist_checkpoint_chapters(main_content_id: str, chapters: list) -> None:
         details = dict(mc.details or {})
         details["chapters"] = chapters
         details["checkpoint"] = True
+        details["digest_length"] = current_digest_length()
         mc.details = details
         mc.status = "IN_PROGRESS"
 
@@ -117,17 +122,13 @@ def _unit_chars(node: dict) -> int:
 # paper got the same 5-8 sentences as a one-page conclusion, and the judge found
 # §2.2 conveyed 61% of the key points against 80-89% for full-context references.
 IMPORTANT_UNIT_SHARE = 0.25
-_STANDARD_LENGTH = "5-8 sentences (~120-180 words)"
-_DETAILED_LENGTH = "8-12 sentences (~200-300 words)"
-_DETAILED_TOKEN_FACTOR = 1.7
 
 
 def _entry_budget(node: dict) -> tuple[str, int]:
-    """(length instruction, output token cap) for one §2.2 entry."""
-    cap = settings.main_content_chapter_max_tokens
-    if (node.get("share") or 0.0) >= IMPORTANT_UNIT_SHARE:
-        return _DETAILED_LENGTH, int(cap * _DETAILED_TOKEN_FACTOR)
-    return _STANDARD_LENGTH, cap
+    """(length instruction, output token cap) for one §2.2 entry, at the digest's length."""
+    important = (node.get("share") or 0.0) >= IMPORTANT_UNIT_SHARE
+    length, factor = chapter_length(current_digest_length(), important)
+    return length, int(settings.main_content_chapter_max_tokens * factor)
 
 
 # Shared with the stratified sampling utility (utils/doc_sampling.py) —
@@ -424,9 +425,8 @@ class MainContentService(BaseTaskService):
         doc_kind: str = BOOK,
         main_content_id: Optional[str] = None,
     ) -> tuple[List[dict], int, int, int, bool]:
-        """Classify nodes once, collapse *consecutive* auxiliary nodes into a
-        single digest entry listing their titles, then summarize the
-        substantive chapters as before (with their final numbering).
+        """Classify nodes once, leave auxiliary nodes out of §2.2, then
+        summarize the substantive chapters numbered 1..n in reading order.
 
         Returns (chapters, degraded_count, raw_passthrough_count,
         auxiliary_sections, gate_degraded).
@@ -438,61 +438,30 @@ class MainContentService(BaseTaskService):
             self._progress(task_id, 12, "Đang phân loại các mục")
             labels, gate_degraded = await self._classify_nodes(llm, nodes)
 
-        # Ordered plan: substantive items keep their own slot; a run of
-        # consecutive auxiliary nodes shares one slot.
-        plan: List[tuple] = []  # ("chapter", item) | ("aux", [titles])
+        to_summarize = []
+        auxiliary_sections = 0
         for item in nodes:
             # A unit whose title declares `Глава N` / `Приложение X` is structure
             # the author stated, not noise to be judged. The gate exists to drop
             # UNNUMBERED matter (publisher adverts, TOC fragments, copyright
             # pages); letting it overrule an authored chapter number turned
-            # «Глава 9. Библиография» into "Các mục phụ trợ" on one run and left
+            # «Глава 9. Библиография» into an auxiliary entry on one run and left
             # it alone on the next.
             numbered = split_numbered_heading(item["node"].get("title"))[0] is not None
             if not numbered and labels.get(item["number"]) in GATE_AUX_LABELS:
-                title = (item["node"].get("title") or "").strip() or f"Mục {item['number']}"
-                if plan and plan[-1][0] == "aux":
-                    plan[-1][1].append(title)
-                else:
-                    plan.append(("aux", [title]))
+                # Dropped, not listed: an entry saying "nothing to summarize
+                # here" gives the reader no information.
+                auxiliary_sections += 1
             else:
-                plan.append(("chapter", item))
+                to_summarize.append({"node": item["node"], "number": len(to_summarize) + 1})
 
-        to_summarize = []
-        for final_number, (kind, payload) in enumerate(plan, start=1):
-            if kind == "chapter":
-                to_summarize.append({"node": payload["node"], "number": final_number})
-
-        summarized, degraded_count, raw_count = await self._summarize_chapters(
+        chapters, degraded_count, raw_count = await self._summarize_chapters(
             llm,
             to_summarize,
             task_id,
             doc_kind=doc_kind,
             main_content_id=main_content_id,
         )
-
-        chapters: List[dict] = []
-        auxiliary_sections = 0
-        summarized_iter = iter(summarized)
-        for final_number, (kind, payload) in enumerate(plan, start=1):
-            if kind == "chapter":
-                chapters.append(next(summarized_iter))
-            else:
-                auxiliary_sections += len(payload)
-                chapters.append(
-                    {
-                        "number": final_number,
-                        "title_vi": "Các mục phụ trợ",
-                        "title_original": AUX_TITLE_ORIGINAL,
-                        "content": (
-                            "Gồm các mục: "
-                            + "; ".join(payload)
-                            + ". Đây là các phần phụ trợ của tài liệu (bản quyền, "
-                            "giới thiệu, mục lục, đề mục không có nội dung riêng), "
-                            "không chứa nội dung chuyên môn để tóm tắt."
-                        ),
-                    }
-                )
 
         self._progress(task_id, 92, "Đang dịch tiêu đề chương")
         await self._translate_titles(llm, chapters)
@@ -649,13 +618,17 @@ class MainContentService(BaseTaskService):
         )
 
     async def _enforce_terms(self, llm, chapters: List[dict], glossary: dict) -> None:
-        """Make each entry word the document's terms as the termbase says. Mutates in place."""
-        if not glossary:
-            return
+        """Clean stray-script glitches, then word each entry's terms as the termbase says.
+
+        Mutates in place.
+        """
         from services.translators._parallel import run_parallel
 
         async def fix(_idx: int, chapter: dict) -> None:
-            chapter["content"] = await enforce_termbase(llm, chapter["content"], glossary)
+            chapter["content"] = await fix_stray_script(llm, chapter["content"])
+            if glossary:
+                chapter["content"] = await enforce_termbase(llm, chapter["content"], glossary)
+            chapter["content"] = collapse_term_echo(chapter["content"])
 
         await run_parallel(
             chapters,
@@ -1107,6 +1080,7 @@ class MainContentService(BaseTaskService):
 
             details = {
                 "chapters": chapters,
+                "digest_length": current_digest_length(),
                 # Which mode §2.2 was written in, and on whose authority — the
                 # digest renderer must use the same one the prompt did.
                 **kind_meta,

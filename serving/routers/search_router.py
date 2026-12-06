@@ -2,6 +2,7 @@
 Search endpoint.
 
 GET /api/v2/search?q=...&search_in=title,content,keywords&language=en&page=1&limit=20
+    [&review_status=APPROVED][&sync_status=SYNCED]   ← library-sync page
 
 Response envelope matches GET /api/v2/documents (items + pagination) plus ``query``.
 """
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from api.dependencies import get_current_user, get_db
-from api.schemas import SearchResponse
+from api.schemas import ReviewStatus, SearchResponse, SyncStatus
 from data.db_models import User
 from services.search_service import SearchService
 
@@ -29,6 +30,8 @@ async def search(
         description="Comma-separated fields: title,content,keywords,translations",
     ),
     language: Optional[str] = Query(None, description="Filter translations by language"),
+    review_status: Optional[ReviewStatus] = Query(None, description="PENDING | APPROVED"),
+    sync_status: Optional[SyncStatus] = Query(None, description="NOT_SYNCED | SYNCED"),
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -46,6 +49,8 @@ async def search(
         offset=offset,
         user_id=user.id,
         is_admin=(user.role == "ADMIN"),
+        review_status=review_status,
+        sync_status=sync_status,
     )
     total = result.get("total", 0)
     total_pages = math.ceil(total / limit) if total > 0 else 1

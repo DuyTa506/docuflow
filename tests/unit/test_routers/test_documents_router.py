@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
+import pytest
 from fastapi import HTTPException
 
 
@@ -17,6 +18,10 @@ def _doc(doc_id="DOC_001", user_id="USR_001"):
     d.file_path = None
     d.created_at = None
     d.updated_at = None
+    d.review_status = "APPROVED"
+    d.sync_status = "SYNCED"
+    d.library_record_id = "LIB-1"
+    d.digest_length = "detailed"
     return d
 
 
@@ -202,6 +207,12 @@ class TestListDocuments:
         assert data["total_pages"] == 1
         assert len(data["items"]) == 1
         assert data["items"][0]["id"] == "DOC_001"
+        # The list shows each document's sign-off and library sync state.
+        assert data["items"][0]["review_status"] == "APPROVED"
+        assert data["items"][0]["sync_status"] == "SYNCED"
+        assert data["items"][0]["library_record_id"] == "LIB-1"
+        # ...and the digest length it was (or will be) digested at.
+        assert data["items"][0]["digest_length"] == "detailed"
 
     def test_admin_sees_all_docs(self, admin_client):
         mock_doc = _doc()
@@ -702,3 +713,39 @@ class TestDeleteDocumentTerminatesWorkflows:
         mock_term.assert_awaited_once_with("DOC_001")
         # workflows must be dead BEFORE their rows/files vanish under them
         assert calls == ["terminate", "cascade"]
+
+
+class TestReviewSyncFilters:
+    """The sync page: approved documents, optionally only the synced ones."""
+
+    def test_list_passes_the_filters_to_the_repository(self, client):
+        with patch("serving.routers.documents_router.DocumentRepository") as MockRepo:
+            repo = MockRepo.return_value
+            repo.list_for_user.return_value = [_doc()]
+            repo.count_for_user.return_value = 1
+            resp = client.get("/api/v2/documents?review_status=APPROVED&sync_status=SYNCED")
+
+        assert resp.status_code == 200
+        filters = {"review_status": "APPROVED", "sync_status": "SYNCED"}
+        assert repo.list_for_user.call_args.kwargs.items() >= filters.items()
+        assert repo.count_for_user.call_args.kwargs.items() >= filters.items()
+
+    def test_search_passes_the_filters_to_the_service(self, client):
+        with patch("serving.routers.search_router._svc") as svc:
+            svc.search.return_value = {"items": [], "total": 0, "query": "power"}
+            resp = client.get("/api/v2/search?q=power&review_status=APPROVED&sync_status=SYNCED")
+
+        assert resp.status_code == 200
+        kwargs = svc.search.call_args.kwargs
+        assert (kwargs["review_status"], kwargs["sync_status"]) == ("APPROVED", "SYNCED")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "/api/v2/documents?review_status=DONE",
+            "/api/v2/documents?sync_status=yes",
+            "/api/v2/search?q=x&sync_status=synced",
+        ],
+    )
+    def test_unknown_values_are_rejected(self, client, url):
+        assert client.get(url).status_code == 422

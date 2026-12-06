@@ -1,6 +1,8 @@
 services:
   minio:
-    image: quay.io/minio/minio:latest  # Docker Hub no longer publishes minio/minio
+    # MinIO no longer publishes images (quay.io and Docker Hub both refuse);
+    # Chainguard builds the same server from source, runs as uid 65532.
+    image: cgr.dev/chainguard/minio:latest
     container_name: docuflow-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -13,7 +15,7 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 10s
       timeout: 5s
       retries: 5

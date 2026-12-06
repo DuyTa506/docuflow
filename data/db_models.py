@@ -127,6 +127,8 @@ class Document(Base):
     # {"field","discipline","specialty": {"vi","en"}, "clusters", "doc_kind"} — DOMAIN_PROFILE stage
     termbase = Column(JSON, nullable=True)
     # {source term: {"vi","en"}} — one Vietnamese rendering per term, shared by every digest stage
+    digest_length = Column(String, nullable=True)
+    # "short" | "concise" | "detailed" — chosen when the digest starts; NULL = concise
     pipeline_workflow_id = Column(String, nullable=True)
     pipeline_state = Column(String, nullable=True, default="IDLE")
     # IDLE | PENDING | RUNNING | DONE | FAILED
@@ -134,6 +136,14 @@ class Document(Base):
     pipeline_progress = Column(Integer, nullable=True, default=0)
     pipeline_message = Column(String, nullable=True)
     quality_report = Column(JSON, nullable=True)
+    # One human sign-off for the whole document (OCR + translation + digest).
+    review_status = Column(String, nullable=False, default="PENDING")  # PENDING | APPROVED
+    reviewed_by = Column(String, nullable=True)  # users.id; no FK so Document.user stays unambiguous
+    reviewed_at = Column(DateTime, nullable=True)
+    # What reached the library: its own record id makes a later push an update.
+    library_record_id = Column(String, nullable=True, index=True)
+    sync_status = Column(String, nullable=False, default="NOT_SYNCED")  # NOT_SYNCED | SYNCED
+    synced_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

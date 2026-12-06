@@ -23,7 +23,8 @@ from typing import Callable, Optional
 
 from sqlalchemy.orm import Session
 
-from data.db_models import IntegrationJob
+from data.db_models import Document, IntegrationJob
+from services import document_review_service as review
 from services import integration_service as svc
 from utils.integration_security import sign_callback
 from utils.url_safety import UnsafeUrl, validate_callback_url
@@ -65,9 +66,13 @@ def deliver_mssql(db: Session, job: IntegrationJob, base_url: str, *, final: boo
                   attempt: int = 1) -> str:
     if sink is None:
         return "SKIPPED"
+    doc = db.get(Document, job.document_id) if job.document_id else None
+    # AI output is a draft until a person approves the document: before that the
+    # library sees the job's progress but not its results.
+    push_result = final and doc is not None and review.is_approved(doc)
     try:
         view = svc.job_view(job, base_url)
-        if final:
+        if push_result:
             sink.write(view, result=svc.build_result(db, job, base_url))
         else:
             sink.write(view)
@@ -75,6 +80,8 @@ def deliver_mssql(db: Session, job: IntegrationJob, base_url: str, *, final: boo
         _record(db, job, "mssql", "FAILED", attempt, f"{type(exc).__name__}: {exc}")
         raise
     _record(db, job, "mssql", "DELIVERED", attempt)
+    if push_result:
+        review.mark_synced(db, db.get(Document, job.document_id), job.external_id)
     return "DELIVERED"
 
 

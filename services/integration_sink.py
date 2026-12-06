@@ -173,11 +173,24 @@ class MssqlSink:
             "TranslationText": _value((result.get("translation") or {}).get("text")),
             "SyncedAt": now,
         }
-        self._upsert(conn, "DocuFlowResult", job_id, row)
-
         chapter_t, keyword_t = self.tables["DocuFlowChapter"], self.tables["DocuFlowKeyword"]
-        conn.execute(chapter_t.delete().where(chapter_t.c.JobId == job_id))
-        conn.execute(keyword_t.delete().where(keyword_t.c.JobId == job_id))
+        result_t = self.tables["DocuFlowResult"]
+        # The library's record id is the key of a result: a later job for the same
+        # record replaces the earlier job's rows rather than adding a second set.
+        stale = [job_id]
+        if job.get("external_id"):
+            stale += [
+                r.JobId
+                for r in conn.execute(
+                    sa.select(result_t.c.JobId).where(
+                        result_t.c.ExternalId == job["external_id"], result_t.c.JobId != job_id
+                    )
+                )
+            ]
+        for t in (chapter_t, keyword_t):
+            conn.execute(t.delete().where(t.c.JobId.in_(stale)))
+        conn.execute(result_t.delete().where(result_t.c.JobId.in_(stale[1:])))
+        self._upsert(conn, "DocuFlowResult", job_id, row)
         chapters = [
             {
                 "JobId": job_id,

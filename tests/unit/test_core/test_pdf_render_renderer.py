@@ -267,3 +267,111 @@ class TestOverflowKeepsPageCount:
             assert doc.page_count == 1
         finally:
             doc.close()
+
+
+def test_labels_of_one_formula_list_share_one_font_size():
+    """Power Topologies Handbook p.112: each label beside its equation was fitted on
+    its own into a box as wide as the English label, so one row came out at 12 pt
+    and the next at 7 pt. Labels reach to their equation and share one size."""
+    from core.pdf_render.fonts import fitz_font, resolve_render_font_path
+    from core.pdf_render.geometry import PageMeta
+    from core.pdf_render.regions import build_page_scene
+    from core.pdf_render.renderer import _layout_page_text
+
+    labels = [
+        "Các FET đang ở trạng thái dẫn (on), dòng điện tăng dần:",
+        "Thời gian khử từ:",
+        "Các FET ở trạng thái ngắt, không có dòng điện (nếu t₂ > td):",
+    ]
+    elements = []
+    for i, label in enumerate(labels):
+        y = 260 + 45 * i
+        bbox = {"x1": 160, "y1": y, "x2": 330, "y2": y + 20}
+        elements.append(
+            {
+                "label": "text",
+                "text_content": label,
+                "sequence_order": 2 * i,
+                "bbox": bbox,
+                "page_number": 1,
+            }
+        )
+        elements.append(
+            {
+                "label": "equation",
+                "text_content": "\\[ t_{1}=t_{2} \\]",
+                "sequence_order": 2 * i + 1,
+                "page_number": 1,
+                "bbox": {"x1": 394, "y1": y - 4, "x2": 560, "y2": y + 28},
+            }
+        )
+    meta = PageMeta(page_number=1, width=850, height=1100, image_width=850, image_height=1100)
+    scene = build_page_scene(elements, meta, source_hint="ocr")
+    page = fitz.open().new_page(width=850, height=1100)
+
+    drawn, _, _ = _layout_page_text(
+        page, scene, fitz_font("vi"), resolve_render_font_path("vi"), visible=True, lang="vi"
+    )
+
+    sizes = {round(fitted.fontsize, 1) for region, _, fitted in drawn if region.role == "body"}
+    assert len(sizes) == 1
+    # A long label may take two lines within its equation's row height.
+    assert sizes.pop() >= 9.0
+    rects = [rect for region, rect, _ in drawn if region.role == "body"]
+    assert all(380 <= r.x1 < 394 for r in rects)
+
+
+def _red_jpeg(w=90, h=90) -> bytes:
+    buf = BytesIO()
+    Image.new("RGB", (w, h), (220, 20, 20)).save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
+
+
+def _figure_on_native_page(**figure_keys):
+    """A text-layer page with a figure: the page is copied, the crop is never needed."""
+    elements = [
+        {
+            "page_number": 1,
+            "sequence_order": 0,
+            "label": "image",
+            "text_content": "",
+            "bbox": {"x1": 150, "y1": 100, "x2": 240, "y2": 190},
+            **figure_keys,
+        },
+        {
+            "page_number": 1,
+            "sequence_order": 1,
+            "label": "text",
+            "text_content": "Xin chao",
+            "bbox": {"x1": 30, "y1": 50, "x2": 250, "y2": 100},
+        },
+    ]
+    storage = SimpleNamespace(get_bytes=lambda key: _red_jpeg())
+    with patch("services.object_storage.get_object_storage", return_value=storage):
+        result = render_document_pdf(
+            pages=[_page()],
+            elements=elements,
+            original_pdf_bytes=_source_pdf("Hello world"),
+            pdf_mode="layout",
+            text_kind="translation",
+            lang="vi",
+        )
+    doc = fitz.open(stream=result.pdf_bytes, filetype="pdf")
+    try:
+        pix = doc[0].get_pixmap(clip=fitz.Rect(160, 110, 230, 180))
+        r, g, b = pix.pixel(35, 35)[:3]
+        return r > 180 and g < 80 and b < 80
+    finally:
+        doc.close()
+
+
+def test_a_translated_figure_replaces_the_one_on_a_copied_page():
+    """SMPSRM p54: the block diagram's labels were translated into a new crop, but
+    the copied text-layer page kept its own English figure."""
+    assert _figure_on_native_page(
+        crop_image_key="crops/0054_0001.vi.jpg", source_crop_image_key="crops/0054_0001.jpg"
+    )
+
+
+def test_an_untranslated_figure_is_not_pasted_over_the_copied_one():
+    assert not _figure_on_native_page(crop_image_key="crops/0054_0001.jpg")

@@ -91,6 +91,10 @@ class TestMssql:
         sink = MssqlSink(engine=engine, schema=None)
         sink.metadata.create_all(engine)
 
+        doc = db.get(Document, job.document_id)
+        doc.review_status = "APPROVED"
+        db.commit()
+
         with patch.object(svc, "_ocr_text", return_value="văn bản"):
             assert delivery.deliver_mssql(db, job, "http://df", final=True, sink=sink) == "DELIVERED"
 
@@ -98,6 +102,18 @@ class TestMssql:
             row = conn.execute(sa.select(sink.tables["DocuFlowResult"])).mappings().one()
         assert row["OcrText"] == "văn bản"
         assert job.delivery["mssql"]["status"] == "DELIVERED"
+        # The document now remembers that it reached the library, and under which id.
+        db.refresh(doc)
+        assert doc.sync_status == "SYNCED"
+        assert doc.library_record_id == "LIB-7"
+
+    def test_an_unapproved_document_sends_status_but_no_result(self, db, job):
+        """AI output is a draft until a person approves the document."""
+        sink = MagicMock()
+        assert delivery.deliver_mssql(db, job, "http://df", final=True, sink=sink) == "DELIVERED"
+        (job_view,), kwargs = sink.write.call_args
+        assert job_view["job_id"] == job.id and "result" not in kwargs
+        assert db.get(Document, job.document_id).sync_status == "NOT_SYNCED"
 
     def test_intermediate_write_is_status_only(self, db, job):
         sink = MagicMock()

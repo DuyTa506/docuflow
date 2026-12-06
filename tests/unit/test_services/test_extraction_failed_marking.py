@@ -39,6 +39,7 @@ async def test_default_marks_failed_for_legacy_path():
     with (
         patch("services.document_service.get_db_manager", return_value=_fake_db(doc)),
         patch.object(svc, "_run_extraction_body", side_effect=RuntimeError("boom")),
+        patch("services.export_service.export_service.storage"),  # never the live MinIO
     ):
         with pytest.raises(RuntimeError):
             await svc._run_extraction("DOC_X")
@@ -53,6 +54,7 @@ async def test_temporal_mode_leaves_status_untouched_on_attempt_failure():
     with (
         patch("services.document_service.get_db_manager", return_value=_fake_db(doc)),
         patch.object(svc, "_run_extraction_body", side_effect=RuntimeError("boom")),
+        patch("services.export_service.export_service.storage"),  # never the live MinIO
     ):
         with pytest.raises(RuntimeError):
             await svc._run_extraction("DOC_X", mark_failed_on_error=False)

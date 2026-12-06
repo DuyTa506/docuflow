@@ -18,9 +18,15 @@ from core.spatial.zone_classifier import split_chapter_heading
 from data.database import get_db_manager
 from data.db_models import Summary
 from services.base_service import BaseTaskService
-from services.domain_context import current_domain_clause, current_glossary, use_domain_context
+from services.domain_context import (
+    current_digest_length,
+    current_domain_clause,
+    current_glossary,
+    use_domain_context,
+)
 from services.task_manager import task_manager
-from services.term_consistency import enforce_termbase
+from services.term_consistency import collapse_term_echo, enforce_termbase, fix_stray_script
+from utils.digest_format import abstract_sentence_range
 from utils.doc_kind import BOOK, PROCEEDINGS, resolve_doc_kind
 from utils.tree_payload import get_tree_payload
 
@@ -304,7 +310,8 @@ class SummarizationService(BaseTaskService):
                 prompt = (
                     "You are a document analysis assistant.\n\n"
                     f"{current_domain_clause(synthesis_input)}"
-                    "TASK: Synthesise a document-level abstract (10-15 sentences) for this section "
+                    "TASK: Synthesise a document-level abstract "
+                    f"({_sentences(current_digest_length())}) for this section "
                     "that preserves all key facts, arguments, and domain-specific terms.\n\n"
                     "CONSTRAINTS:\n"
                     "- Every factual claim MUST be directly supported in the source text below.\n"
@@ -789,6 +796,60 @@ def _paper_count(tree_data: dict) -> int:
     return len(units) if meta.get("unit_selection_tier") == "paper_boundaries" else 0
 
 
+def _sentences(length: str) -> str:
+    low, high = abstract_sentence_range(length)
+    return f"{low}-{high} sentences"
+
+
+# Below this many chapters a short abstract is simply right for the document.
+ABSTRACT_EXPAND_MIN_ENTRIES = 5
+
+
+def _sentence_count(text: str) -> int:
+    """Same rough count the quality report uses."""
+    return len([s for s in text.replace("!", ".").replace("?", ".").split(".") if s.strip()])
+
+
+async def _expand_short_abstract(
+    llm, abstract: str, outline: str, lang_clause: str, kind_clause: str = ""
+) -> str:
+    """One rewrite when the model grouped chapters into too few sentences.
+
+    Set 2 (2026-12-02): 6 of 11 books got 5–7 long sentences against the
+    template's 10–15. The rewrite is kept only if it is actually longer.
+    """
+    count = _sentence_count(abstract)
+    target = _sentences(current_digest_length())
+    if not abstract or count >= abstract_sentence_range(current_digest_length())[0]:
+        return abstract
+    prompt = (
+        "You are a document analyst.\n\n"
+        f"TASK: The abstract below has {count} sentences; the library template needs "
+        f"{target}. Rewrite it to {target} of continuous prose: split long "
+        "sentences and give each chapter or group of chapters its own sentence.\n"
+        f"{kind_clause}\n"
+        "CONSTRAINTS:\n"
+        "- Keep the same opening (how the document is organised) and closing.\n"
+        "- Add only facts found in the outline below; preserve numbers, names and "
+        "technical terms verbatim.\n"
+        "- Do NOT use bullet points or headings.\n\n"
+        f"{lang_clause}"
+        f"Outline with section summaries:\n{outline}\n\n"
+        f"Abstract to rewrite:\n{abstract}\n\n"
+        f"{lang_clause}"
+        "Rewritten abstract:"
+    )
+    try:
+        rewritten = (
+            await llm.chat_completion(prompt, max_tokens=settings.ai_output_reserve_tokens)
+        ).strip()
+    except Exception as exc:
+        logger.warning("Abstract expansion failed (%s) — keeping the first abstract", exc)
+        return abstract
+    rewritten = _ECHOED_HEADING_RE.sub("", rewritten, count=1).strip()
+    return rewritten if _sentence_count(rewritten) > count else abstract
+
+
 async def compose_document_summary(llm, tree_data: dict, doc_kind: str = BOOK) -> str:
     """Return the document-level abstract for digest §2.1.
 
@@ -873,7 +934,7 @@ async def compose_document_summary(llm, tree_data: dict, doc_kind: str = BOOK) -
         "together.\n"
         "Example of the form (another document — copy the form, never the content): "
         f'"{SUMMARY_FORM_EXAMPLE}"\n'
-        "Length: 10-15 sentences of continuous prose.\n\n"
+        f"Length: {_sentences(current_digest_length())} of continuous prose.\n\n"
         "CONSTRAINTS:\n"
         "- Do NOT use bullet points or headings.\n"
         "- Every claim MUST be supported by the summaries below.\n"
@@ -892,7 +953,12 @@ async def compose_document_summary(llm, tree_data: dict, doc_kind: str = BOOK) -
             await llm.chat_completion(prompt, max_tokens=settings.ai_output_reserve_tokens)
         ).strip()
         composed = _ECHOED_HEADING_RE.sub("", composed, count=1).strip()
-        composed = await enforce_termbase(llm, composed, current_glossary())
+        if max(len(units), len(entries)) >= ABSTRACT_EXPAND_MIN_ENTRIES:
+            composed = await _expand_short_abstract(
+                llm, composed, outline, lang_clause, kind_clause
+            )
+        composed = await fix_stray_script(llm, composed)
+        composed = collapse_term_echo(await enforce_termbase(llm, composed, current_glossary()))
     except Exception as exc:
         logger.warning("Document abstract composition failed (%s) — using node summaries", exc)
         composed = ""

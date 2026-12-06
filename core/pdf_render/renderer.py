@@ -14,6 +14,7 @@ from core.pdf_render.cleaner import (
     translatable_and_reserved,
 )
 from core.pdf_render.fonts import fitz_font, resolve_render_font_path
+from core.pdf_render.formula_rows import split_formula_rows
 from core.pdf_render.geometry import (
     RENDERER_VERSION,
     PageMeta,
@@ -259,6 +260,26 @@ def _write_visible(
     _write_fitted_lines(page, rect, fitted, fontfile, font, visible=True, align=align)
 
 
+def _save_pdf_bytes(doc) -> bytes:
+    """Serialize with object dedup, but never hand back an unreadable file.
+
+    garbage=4 (not 3) deduplicates: page-by-page copying embeds the same font
+    programs again per page — 8.6 MB for a 1.6 MB source. On some sources
+    MuPDF 1.27's dedup leaves references to objects it dropped ("source
+    object number out of range" on the next read), so the result is read back
+    and, if broken, saved again with plain garbage collection.
+    """
+    import fitz
+
+    data = doc.tobytes(deflate=True, garbage=4, use_objstms=1)
+    try:
+        fitz.open().insert_pdf(fitz.open(stream=data, filetype="pdf"))
+        return data
+    except RuntimeError as exc:
+        logger.warning("Deduplicated PDF save is unreadable (%s); saving without dedup", exc)
+    return doc.tobytes(deflate=True, garbage=3, use_objstms=1)
+
+
 def _copy_page(src_doc, page_index: int, dest_doc):
     dest_doc.insert_pdf(src_doc, from_page=page_index, to_page=page_index)
 
@@ -320,7 +341,8 @@ def _draw_passthrough(
     """Draw non-body regions. Returns table fit aggregate when a table is redrawn."""
     img = _load_image_bytes(region)
     if region.role in {"figure"} or region.label in FIGURE_LABELS:
-        if img and allow_figure_crop:
+        # A copied page already holds the figure, unless its words were translated.
+        if img and (allow_figure_crop or region.extra.get("translated_crop")):
             _insert_image(page, region.bbox, img)
         return None
     if region.role == "table" or "<table" in (region.text or "").lower():
@@ -352,6 +374,15 @@ def _layout_page_text(
     leftovers: list[str] = []
     font_floor = 0
     skip_roles = {"figure", "table", "equation", "vertical"}
+    # The labels of a formula list share one size: the largest all of them fit.
+    row_pt = min(
+        (
+            fit_textbox(inline_math_to_plain(r.text.strip()), r.bbox, font, max_pt=12.0).fontsize
+            for r in scene.regions
+            if r.extra.get("row") and not r.passthrough and (r.text or "").strip()
+        ),
+        default=None,
+    )
     for region in scene.regions:
         if region.role in skip_roles or region.passthrough:
             if visible:
@@ -376,6 +407,8 @@ def _layout_page_text(
         if region.role == "vertical":
             continue
         max_pt = 14.0 if region.role == "heading" and region.label == "title" else 12.0
+        if row_pt and region.extra.get("row"):
+            max_pt = row_pt
         min_pt = MIN_FONT_PT
         fitted = fit_textbox(text, region.bbox, font, min_pt=min_pt, max_pt=max_pt)
         needed = max(fitted.used_height, region.bbox.height)
@@ -548,14 +581,17 @@ def _render_page_fragment(
             else:
                 page = dest.new_page(width=meta.width, height=meta.height)
                 bg = (page_backgrounds or {}).get(meta.page_number) or _load_page_image(meta)
+                # The scan has to be re-rendered (text is masked out of the
+                # pixels), but at the export DPI/quality — 2× at JPEG 95
+                # cost ~1 MB a page.
+                raw = bg or (_render_source_page_jpeg(src_page) if src_page is not None else None)
+                scene.regions = split_formula_rows(
+                    scene.regions, raw, page_w=meta.width, page_h=meta.height
+                )
                 trans, reserved = translatable_and_reserved(
                     scene.regions, include_tables=include_tables
                 )
                 if src_page is not None:
-                    # The scan has to be re-rendered (text is masked out of the
-                    # pixels), but at the export DPI/quality — 2× at JPEG 95
-                    # cost ~1 MB a page.
-                    raw = bg or _render_source_page_jpeg(src_page)
                     cleaned = inpaint_scan_image(
                         raw, trans, reserved, page_w=meta.width, page_h=meta.height
                     )
@@ -635,7 +671,7 @@ def _render_pages_batch(
             )
             issues.extend(page_issues)
             continuations += cont
-        frag = dest.tobytes(deflate=True, garbage=4, use_objstms=1)
+        frag = _save_pdf_bytes(dest)
     finally:
         dest.close()
         if src is not None:
@@ -781,9 +817,7 @@ def render_document_pdf(
             dest.subset_fonts(fallback=True)
         except Exception:
             logger.debug("Font subset skipped", exc_info=True)
-        # garbage=4 (not 3) also deduplicates: page-by-page copying embeds the
-        # same font programs again per page — 8.6 MB for a 1.6 MB source.
-        pdf_bytes = dest.tobytes(deflate=True, garbage=4, use_objstms=1)
+        pdf_bytes = _save_pdf_bytes(dest)
     finally:
         dest.close()
 

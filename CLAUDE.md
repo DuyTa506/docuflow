@@ -46,7 +46,7 @@ Pipeline services inherit `services/base_service.py` (`BaseTaskService`: `_find_
 
 ## Auth
 
-JWT bearer (`api/dependencies.py`: `get_current_user`, `require_role`, `get_authorized_document`). Payload: `sub`, `role`, `group`. ACTIVE required to login; LIBRARY starts PENDING_APPROVAL. Document endpoints: owner or ADMIN. Routes/schemas: `serving/routers/auth_router.py`, `api/schemas.py`, `services/auth_service.py`.
+JWT bearer (`api/dependencies.py`: `get_current_user`, `require_role`, `get_authorized_document`). Payload: `sub`, `role`, `group`. ACTIVE required to login; every self-registered account (TEACHER too) starts PENDING_APPROVAL while `REQUIRE_REGISTRATION_APPROVAL=true` (default, kept on purpose); with it off, only LIBRARY waits. Document endpoints: owner or ADMIN. Routes/schemas: `serving/routers/auth_router.py`, `api/schemas.py`, `services/auth_service.py`.
 
 ## LLM & OCR
 
@@ -104,6 +104,7 @@ Renderer details (tables, images, inline math): `utils/markdown_docx.py`.
 - **PostgreSQL:** metadata, structure, tasks, searchable text
 - **MinIO:** originals, page/crop images, large blobs via `*_key` columns
 - **Local:** `UPLOAD_DIR/<doc_id>/` via `services/storage_service.py`
+- **HDD archive:** a document untouched for `CACHE_ARCHIVE_DAYS` has everything but text/tree (original, pages, crops, export_bg, exports, translation files) moved to `CACHE_ARCHIVE_DIR/<doc>.tar.gz` nightly (`scripts/archive_cache.py`, `docuflow-cache-archive.timer` 03:30). `ObjectStorage` restores the whole document on a read miss and before a delete (`services/cache_archive.py`) — always go through `ObjectStorage`, never the MinIO client directly
 
 Helpers: `utils/storage_keys.py`, `utils/content_storage.py`, `utils/text_assembly.py`, `utils/tree_payload.py`. Migrations: `scripts/migrate_*.py`, `alembic upgrade head`.
 

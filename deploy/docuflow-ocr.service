@@ -1,0 +1,27 @@
+[Unit]
+Description=DocuFlow OCR: DeepSeek-OCR-2 on vLLM (:8000). See serve_deepseek_ocr.sh.
+Documentation=file://@@DOCUFLOW_ROOT@@/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@@SERVICE_USER@@
+Group=@@SERVICE_USER@@
+WorkingDirectory=@@DOCUFLOW_ROOT@@
+Environment=HOME=@@SERVICE_HOME@@
+Environment=CONDA_BASE=@@CONDA_BASE@@
+Environment=PATH=@@CONDA_BASE@@/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-@@DOCUFLOW_ROOT@@/.env
+ExecStart=@@DOCUFLOW_ROOT@@/serve_deepseek_ocr.sh
+# Its own unit so an API restart no longer reloads the model (~3 min).
+Restart=always
+RestartSec=30
+TimeoutStartSec=900
+# vLLM's EngineCore child holds the VRAM: stop the whole group, or a restart
+# finds the GPU still full.
+KillMode=control-group
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -178,6 +178,12 @@ class Settings(BaseSettings):
     # Optional base URL for OpenAI-compatible endpoints (e.g. Alibaba DashScope).
     # Leave empty to use the default OpenAI API endpoint.
     ai_openai_base_url: str = Field(default="", env="AI_OPENAI_BASE_URL")
+    # Token ids banned while a digest stage writes Vietnamese (utils/output_script.py);
+    # built per model by scripts/build_foreign_script_token_ids.py, ignored for others.
+    ai_foreign_script_token_ids_file: str = Field(
+        default="config/llm/foreign_script_token_ids.json",
+        env="AI_FOREIGN_SCRIPT_TOKEN_IDS_FILE",
+    )
 
     # ── AI Chunking & Output Language ───────────────────────────────
     ai_model_context_window: int = Field(default=128000, env="AI_MODEL_CONTEXT_WINDOW")
@@ -398,6 +404,8 @@ class Settings(BaseSettings):
         env="TRANSLATION_SPATIAL_MAX_ELEMENTS",
     )
     translation_parallelism: int = Field(default=4, env="TRANSLATION_PARALLELISM")
+    # OCR each figure crop and translate its words (axis titles, legends, labels).
+    figure_text_translation: bool = Field(default=True, env="FIGURE_TEXT_TRANSLATION")
     doclayout_model_path: str = Field(default="", env="DOCLAYOUT_MODEL_PATH")
     pdf_overlay_vi_font_path: str = Field(
         default="/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf",
@@ -591,6 +599,10 @@ class Settings(BaseSettings):
     minio_secret_key: str = Field(default="minioadmin", env="MINIO_SECRET_KEY")
     minio_bucket: str = Field(default="docuflow", env="MINIO_BUCKET")
     minio_secure: bool = Field(default=False, env="MINIO_SECURE")
+    # An idle document's files (all but text/tree) move to a .tar.gz here and come
+    # back on first read (services/cache_archive.py). Empty = off.
+    cache_archive_dir: str = Field(default="", env="CACHE_ARCHIVE_DIR")
+    cache_archive_days: int = Field(default=3, env="CACHE_ARCHIVE_DAYS")
 
     # Default preview page count for OCR / translation text endpoints
     export_preview_pages: int = Field(default=2, env="EXPORT_PREVIEW_PAGES")

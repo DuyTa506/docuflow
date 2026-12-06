@@ -7,6 +7,7 @@ from typing import Awaitable, Callable, List, Optional
 from config.settings import settings
 from core.pageindex.enrichment.translator import StructuredTranslator
 from services.translators._parallel import ProgressCallback, run_parallel
+from services.translators.figure_text import FIGURE_LABELS
 from utils.markdown_docx import _IMAGE_LABELS as _CAPTIONED_LABELS
 from utils.markdown_docx import _IMG_PLACEHOLDER_RE
 from utils.table_translate import translate_table_text
@@ -21,8 +22,10 @@ from utils.translation_elements import flatten_translated_elements
 class BlockTranslator:
     """Merge elements into blocks, translate in parallel, emit spatial payloads."""
 
-    def __init__(self, translator: StructuredTranslator):
+    def __init__(self, translator: StructuredTranslator, *, figure_text=None):
         self.translator = translator
+        # FigureTextTranslator (or None): translates the words drawn inside figures.
+        self.figure_text = figure_text
 
     async def translate_payloads(
         self,
@@ -69,8 +72,11 @@ class BlockTranslator:
 
     async def _translate_passthrough(self, payload: dict) -> dict:
         """Tables get their cells translated and figures their caption; the
-        markup, image and bbox stay as they are."""
+        markup, image and bbox stay as they are (a figure's image may be swapped
+        for one with its words translated)."""
         label = (payload.get("label") or "").lower()
+        if self.figure_text is not None and label in FIGURE_LABELS:
+            payload = await self.figure_text.translate(payload)
         text = (payload.get("text_content") or "").strip()
         if not text:
             return payload

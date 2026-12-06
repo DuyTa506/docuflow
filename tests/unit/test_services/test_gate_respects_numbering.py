@@ -80,8 +80,9 @@ class TestNumberedUnitsSurviveTheGate:
         chapters, _, _, aux, _ = await svc._summarize_with_gate(MagicMock(), nodes, task_id=None)
 
         assert aux == 2
-        assert len(chapters) == 1
-        assert chapters[0]["title_vi"] == "Các mục phụ trợ"
+        # Noise is left out of §2.2 altogether: a line saying "nothing to
+        # summarize here" tells the reader nothing.
+        assert chapters == []
 
     @pytest.mark.asyncio
     async def test_mixed_run_keeps_the_chapter_and_folds_the_rest(self):
@@ -91,8 +92,5 @@ class TestNumberedUnitsSurviveTheGate:
         chapters, _, _, aux, _ = await svc._summarize_with_gate(MagicMock(), nodes, task_id=None)
 
         assert aux == 2
-        assert [c["title_vi"] for c in chapters] == [
-            "Các mục phụ trợ",
-            "Глава 9. Библиография",
-            "Các mục phụ trợ",
-        ]
+        assert [c["title_vi"] for c in chapters] == ["Глава 9. Библиография"]
+        assert chapters[0]["number"] == 1

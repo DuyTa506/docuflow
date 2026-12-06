@@ -25,6 +25,7 @@ from services.digest_service import (
     KeywordEntry,
     ResearchDirectionEntry,
 )
+from utils.markdown_pandoc import is_pandoc_available
 
 _OMML = "{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath"
 
@@ -65,6 +66,7 @@ def _math_count(digest) -> int:
     return sum(1 for _ in _doc(digest).element.body.iter(_OMML))
 
 
+@pytest.mark.skipif(not is_pandoc_available(), reason="equations are typeset by pandoc")
 class TestMath:
     def test_inline_formula_becomes_a_real_equation(self):
         digest = _digest(content=r"Đồng bộ qua khoảng $\Delta w$ trong một chu kỳ.")

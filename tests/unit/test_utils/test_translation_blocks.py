@@ -120,3 +120,52 @@ class TestReadingOrderRuDesigningPage121:
         texts = [b.text for b in self._blocks()]
         steps = [t for t in texts if t[:3] in ("1. ", "2. ", "3. ", "4. ")]
         assert len(steps) == 6
+
+
+class TestFormulaRows:
+    """Power Topologies Handbook p.86: nine "label: \\( formula \\)" rows were merged
+    into one block, so the translated page lost its label/formula rows and drew one
+    paragraph of flattened math."""
+
+    ROWS = [
+        "FET on, increasing current:  \\( t_{1} = \\frac{1}{f_{switch}} \\)",
+        "FET off, decreasing current:  \\( t_{2} = \\frac{1}{f_{switch}} - t_{1} \\)",
+        "Magnetization Current:  \\( I_{mag} = \\frac{V_{in} \\cdot t_{1}}{L_{p}} \\)",
+    ]
+
+    def _rows(self):
+        return [
+            _payload(86, i, "text", t, x1=160, y1=259 + 37 * i, x2=519, y2=282 + 37 * i)
+            for i, t in enumerate(self.ROWS)
+        ]
+
+    def test_each_formula_row_is_its_own_block(self):
+        blocks = merge_payloads_to_blocks(self._rows())
+
+        assert [b.text for b in blocks] == self.ROWS
+
+    def test_prose_rows_still_merge(self):
+        rows = self._rows()
+        for r in rows:
+            r["text_content"] = "plain prose line without any math in it"
+
+        assert len(merge_payloads_to_blocks(rows)) == 1
+
+
+def test_export_merge_keeps_which_figures_were_translated():
+    """The renderer pastes a translated figure even on a copied text-layer page."""
+    from utils.translation_blocks import merge_elements_for_layout_export
+
+    figure = {
+        "page_number": 1,
+        "sequence_order": 0,
+        "label": "image",
+        "text_content": "",
+        "crop_image_key": "k.vi.jpg",
+        "source_crop_image_key": "k.jpg",
+        "bbox": {"x1": 10, "y1": 10, "x2": 100, "y2": 100},
+    }
+
+    (out,) = merge_elements_for_layout_export([figure])
+
+    assert out["source_crop_image_key"] == "k.jpg"
