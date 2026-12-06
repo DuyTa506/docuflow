@@ -18,12 +18,13 @@ from core.pdf_render.geometry import Rect, Region
 ROW = "FET dẫn, dòng điện tăng:  \\( t_{1} = \\frac{1}{f_{switch}} \\)"
 
 
-def _page(ink_spans, *, w=850, h=1100, y0=260, y1=282):
+def _page(ink_spans, *, w=850, h=1100, y0=260, y1=282, rows=None):
     """A white page whose row at y0..y1 has ink in the given x spans (page units)."""
     arr = np.full((h * 2, w * 2), 255, dtype=np.uint8)  # image at 2× the page size
-    for x0, x1 in ink_spans:
-        for x in range(x0 * 2, x1 * 2, 6):  # glyph-like strokes with small gaps
-            arr[y0 * 2 + 4 : y1 * 2 - 4, x : x + 4] = 0
+    for (r0, r1), spans in rows or [((y0, y1), ink_spans)]:
+        for x0, x1 in spans:
+            for x in range(x0 * 2, x1 * 2, 6):  # glyph-like strokes with small gaps
+                arr[r0 * 2 + 4 : r1 * 2 - 4, x : x + 4] = 0
     buf = BytesIO()
     Image.fromarray(arr).save(buf, format="PNG")
     return buf.getvalue()
@@ -57,3 +58,23 @@ def test_prose_and_missing_image_are_untouched():
 
     assert split_formula_rows([prose], image, page_w=850, page_h=1100) == [prose]
     assert split_formula_rows([_row()], None, page_w=850, page_h=1100) == [_row()]
+
+
+def test_a_list_cuts_every_row_where_its_formulas_start():
+    """p.86 on the real scan: "FET off, decreasing current:" ends 27 px before its
+    formula, while a gap inside the first row's formula is 24 px wide. Formulas of
+    one list start at the same x, so that x decides where each row is cut."""
+    rows = [
+        ((260, 282), [(162, 330), (380, 430), (455, 518)]),  # 50 gap, then 25 inside
+        ((300, 322), [(162, 358), (380, 416), (440, 485)]),  # 22 gap, then 24 inside
+    ]
+    image = _page(None, rows=rows)
+    regions = [
+        Region(id="a", label="text", role="body", text=ROW, bbox=Rect(160, 260, 520, 282)),
+        Region(id="b", label="text", role="body", text=ROW, bbox=Rect(160, 300, 486, 322)),
+    ]
+
+    out = split_formula_rows(regions, image, page_w=850, page_h=1100)
+
+    formulas = [r for r in out if r.role == "equation"]
+    assert [round(r.bbox.x0) for r in formulas] == [380, 380]

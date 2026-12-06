@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any, Iterable, Optional
 
 from core.pdf_render.geometry import (
@@ -132,9 +133,13 @@ def _blocked_by_reserved(a: Rect, b: Rect, reserved: list[Rect]) -> bool:
     return any(gap.intersects(r) and r.intersection_over_self(gap) < 0.95 for r in reserved)
 
 
-def _is_row(region: Region, reserved: list[Rect]) -> bool:
-    """One row of a label/formula list: a label with an equation (or figure) beside
-    it on the same line, or a "label: \\( x = … \\)" row. Such rows repeat across
+def _equation_rects(regions: list[Region]) -> list[Rect]:
+    return [r.bbox for r in regions if r.role == "equation"]
+
+
+def _is_row(region: Region, equations: list[Rect]) -> bool:
+    """One row of a label/formula list: a label with an equation beside it on the
+    same line, or a "label: \\( x = … \\)" row. Such rows repeat across
     sections, so they are neither merged nor treated as duplicates."""
     if is_formula_row(region.text):
         return True
@@ -142,17 +147,18 @@ def _is_row(region: Region, reserved: list[Rect]) -> bool:
     return any(
         min(box.y1, r.y1) - max(box.y0, r.y0) >= 0.5 * box.height
         and (r.x0 >= box.x1 or r.x1 <= box.x0)
-        for r in reserved
+        for r in equations
     )
 
 
 def _group_ocr_lines(regions: list[Region], page_w: float, page_h: float) -> list[Region]:
     reserved = _figure_rects(regions)
     keep: list[Region] = []
+    equations = _equation_rects(regions)
     mergeable = [
         r
         for r in regions
-        if r.role == "body" and not r.full_width and not _is_row(r, reserved)
+        if r.role == "body" and not r.full_width and not _is_row(r, equations)
     ]
     keep.extend(r for r in regions if r not in mergeable)
 
@@ -333,6 +339,7 @@ def build_page_scene(
     regions = _drop_duplicate_fragments(regions)
     _passthrough_text_on_figures(regions)
     regions = _restack_overlaps(regions, meta.height)
+    regions = _widen_row_labels(regions)
     regions.sort(key=lambda r: (r.bbox.y0, r.bbox.x0, r.sequence_order))
     return PageScene(meta=meta, regions=regions, columns=columns)
 
@@ -365,13 +372,45 @@ def _restack_overlaps(regions: list[Region], page_h: float) -> list[Region]:
     return out
 
 
+def _widen_row_labels(regions: list[Region]) -> list[Region]:
+    """A label with an equation to its right may use the space up to it.
+
+    Its box is as wide and tall as the source-language label, often too small for
+    the translation. Marked ``row`` so the labels of one list share a font size.
+    """
+    equations = _equation_rects(regions)
+    out = []
+    for r in regions:
+        box = r.bbox
+        right = [
+            e
+            for e in equations
+            if e.x0 >= box.x1 and min(box.y1, e.y1) - max(box.y0, e.y0) >= 0.5 * box.height
+        ]
+        if r.role == "body" and not r.passthrough and right:
+            eq = min(right, key=lambda e: e.x0)
+            r = replace(
+                r,
+                # Up to the equation, and as tall as its row: a long label can wrap.
+                bbox=Rect(
+                    box.x0,
+                    min(box.y0, eq.y0),
+                    max(box.x1, eq.x0 - 4.0),
+                    max(box.y1, eq.y1),
+                ),
+                extra={**r.extra, "row": True},
+            )
+        out.append(r)
+    return out
+
+
 def _drop_duplicate_fragments(regions: list[Region]) -> list[Region]:
     """Drop short boxes whose text is already contained in a larger region."""
     textual = [(r, " ".join((r.text or "").split())) for r in regions if (r.text or "").strip()]
-    reserved = _figure_rects(regions)
+    equations = _equation_rects(regions)
     drop: set[str] = set()
     for r, text in textual:
-        if r.passthrough or len(text) < 36 or _is_row(r, reserved):
+        if r.passthrough or len(text) < 36 or _is_row(r, equations):
             continue
         for other, other_text in textual:
             if other is r:

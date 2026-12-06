@@ -267,3 +267,55 @@ class TestOverflowKeepsPageCount:
             assert doc.page_count == 1
         finally:
             doc.close()
+
+
+def test_labels_of_one_formula_list_share_one_font_size():
+    """Power Topologies Handbook p.112: each label beside its equation was fitted on
+    its own into a box as wide as the English label, so one row came out at 12 pt
+    and the next at 7 pt. Labels reach to their equation and share one size."""
+    from core.pdf_render.fonts import fitz_font, resolve_render_font_path
+    from core.pdf_render.geometry import PageMeta
+    from core.pdf_render.regions import build_page_scene
+    from core.pdf_render.renderer import _layout_page_text
+
+    labels = [
+        "Các FET đang ở trạng thái dẫn (on), dòng điện tăng dần:",
+        "Thời gian khử từ:",
+        "Các FET ở trạng thái ngắt, không có dòng điện (nếu t₂ > td):",
+    ]
+    elements = []
+    for i, label in enumerate(labels):
+        y = 260 + 45 * i
+        bbox = {"x1": 160, "y1": y, "x2": 330, "y2": y + 20}
+        elements.append(
+            {
+                "label": "text",
+                "text_content": label,
+                "sequence_order": 2 * i,
+                "bbox": bbox,
+                "page_number": 1,
+            }
+        )
+        elements.append(
+            {
+                "label": "equation",
+                "text_content": "\\[ t_{1}=t_{2} \\]",
+                "sequence_order": 2 * i + 1,
+                "page_number": 1,
+                "bbox": {"x1": 394, "y1": y - 4, "x2": 560, "y2": y + 28},
+            }
+        )
+    meta = PageMeta(page_number=1, width=850, height=1100, image_width=850, image_height=1100)
+    scene = build_page_scene(elements, meta, source_hint="ocr")
+    page = fitz.open().new_page(width=850, height=1100)
+
+    drawn, _, _ = _layout_page_text(
+        page, scene, fitz_font("vi"), resolve_render_font_path("vi"), visible=True, lang="vi"
+    )
+
+    sizes = {round(fitted.fontsize, 1) for region, _, fitted in drawn if region.role == "body"}
+    assert len(sizes) == 1
+    # A long label may take two lines within its equation's row height.
+    assert sizes.pop() >= 9.0
+    rects = [rect for region, rect, _ in drawn if region.role == "body"]
+    assert all(380 <= r.x1 < 394 for r in rects)

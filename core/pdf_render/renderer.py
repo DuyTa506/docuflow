@@ -373,6 +373,15 @@ def _layout_page_text(
     leftovers: list[str] = []
     font_floor = 0
     skip_roles = {"figure", "table", "equation", "vertical"}
+    # The labels of a formula list share one size: the largest all of them fit.
+    row_pt = min(
+        (
+            fit_textbox(inline_math_to_plain(r.text.strip()), r.bbox, font, max_pt=12.0).fontsize
+            for r in scene.regions
+            if r.extra.get("row") and not r.passthrough and (r.text or "").strip()
+        ),
+        default=None,
+    )
     for region in scene.regions:
         if region.role in skip_roles or region.passthrough:
             if visible:
@@ -397,6 +406,8 @@ def _layout_page_text(
         if region.role == "vertical":
             continue
         max_pt = 14.0 if region.role == "heading" and region.label == "title" else 12.0
+        if row_pt and region.extra.get("row"):
+            max_pt = row_pt
         min_pt = MIN_FONT_PT
         fitted = fit_textbox(text, region.bbox, font, min_pt=min_pt, max_pt=max_pt)
         needed = max(fitted.used_height, region.bbox.height)

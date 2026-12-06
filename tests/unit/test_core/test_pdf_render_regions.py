@@ -178,3 +178,17 @@ class TestLabelsBesideEquations:
         scene = build_page_scene(elements, self.META, source_hint="ocr")
 
         assert sorted(r.text for r in scene.regions) == sorted(rows)
+
+
+def test_prose_beside_a_figure_is_not_a_formula_list():
+    """Only equations make a row list; lines wrapping around a figure stay prose."""
+    meta = PageMeta(page_number=1, width=850, height=1100, image_width=850, image_height=1100)
+    lines = ["The converter shown at the right operates in", "continuous mode when the load is high."]
+    elements = [_elem(160, 260 + 22 * i, 360, 280 + 22 * i, t, seq=i) for i, t in enumerate(lines)]
+    elements.append(_elem(394, 255, 700, 320, "", "image", 9))
+
+    scene = build_page_scene(elements, meta, source_hint="ocr")
+
+    bodies = [r for r in scene.regions if r.role == "body"]
+    assert len(bodies) == 1 and not bodies[0].extra.get("row")
+    assert bodies[0].bbox.x1 == 360
