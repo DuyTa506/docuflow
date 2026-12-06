@@ -136,3 +136,45 @@ class TestGroupIntoLinesUsesOverlap:
             {"bbox_x1": 95, "bbox_y1": 97, "bbox_x2": 110, "bbox_y2": 105},  # superscript
         ]
         assert len(group_into_lines(words)) == 1
+
+
+class TestLabelsBesideEquations:
+    """Power Topologies Handbook p.112: a label column ("FETs on, increasing current:")
+    with one equation image to the right of each label. The labels of a section were
+    merged into one tall block; the next section, with the same labels, then made
+    that block look like a duplicate, so it was masked white and left empty."""
+
+    META = PageMeta(page_number=112, width=850, height=1100, image_width=850, image_height=1100)
+    LABELS = [
+        "Các FET đang ở trạng thái dẫn (on), dòng điện tăng dần:",
+        "Thời gian khử từ:",
+        "Các FET ở trạng thái tắt, dòng điện giảm dần:",
+    ]
+
+    def _section(self, top, seq):
+        out = []
+        for i, label in enumerate(self.LABELS):
+            y = top + 45 * i
+            out.append(_elem(160, y, 360, y + 20, label, seq=seq + 2 * i))
+            out.append(_elem(394, y - 4, 560, y + 28, "\\[ t_{1}=t_{2} \\]", "equation", seq + 2 * i + 1))
+        return out
+
+    def test_every_label_keeps_its_own_row_and_text(self):
+        elements = self._section(260, 0) + self._section(706, 10)
+
+        scene = build_page_scene(elements, self.META, source_hint="ocr")
+
+        bodies = sorted((r for r in scene.regions if r.role == "body"), key=lambda r: r.bbox.y0)
+        assert [r.text for r in bodies] == self.LABELS * 2
+
+    def test_formula_rows_are_not_merged(self):
+        rows = [
+            "FET dẫn, dòng điện tăng: \\( t_{1} = \\frac{1}{f_{switch}} \\)",
+            "FET ngắt, dòng điện giảm: \\( t_{2} = \\frac{1}{f_{switch}} - t_{1} \\)",
+            "Dòng điện từ hóa: \\( I_{mag} = \\frac{V_{in} \\cdot t_{1}}{L_{p}} \\)",
+        ]
+        elements = [_elem(160, 259 + 37 * i, 519, 282 + 37 * i, t, seq=i) for i, t in enumerate(rows)]
+
+        scene = build_page_scene(elements, self.META, source_hint="ocr")
+
+        assert sorted(r.text for r in scene.regions) == sorted(rows)

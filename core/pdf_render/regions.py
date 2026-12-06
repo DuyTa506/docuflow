@@ -14,6 +14,7 @@ from core.pdf_render.geometry import (
     stored_to_page_rect,
 )
 from core.spatial.grouping import assign_column_membership, detect_columns_projection
+from utils.math_omml import is_formula_row
 
 FIGURE_LABELS = frozenset({"figure", "image", "picture", "chart", "graph"})
 TABLE_LABELS = frozenset({"table"})
@@ -131,10 +132,28 @@ def _blocked_by_reserved(a: Rect, b: Rect, reserved: list[Rect]) -> bool:
     return any(gap.intersects(r) and r.intersection_over_self(gap) < 0.95 for r in reserved)
 
 
+def _is_row(region: Region, reserved: list[Rect]) -> bool:
+    """One row of a label/formula list: a label with an equation (or figure) beside
+    it on the same line, or a "label: \\( x = … \\)" row. Such rows repeat across
+    sections, so they are neither merged nor treated as duplicates."""
+    if is_formula_row(region.text):
+        return True
+    box = region.bbox
+    return any(
+        min(box.y1, r.y1) - max(box.y0, r.y0) >= 0.5 * box.height
+        and (r.x0 >= box.x1 or r.x1 <= box.x0)
+        for r in reserved
+    )
+
+
 def _group_ocr_lines(regions: list[Region], page_w: float, page_h: float) -> list[Region]:
     reserved = _figure_rects(regions)
     keep: list[Region] = []
-    mergeable = [r for r in regions if r.role == "body" and not r.full_width]
+    mergeable = [
+        r
+        for r in regions
+        if r.role == "body" and not r.full_width and not _is_row(r, reserved)
+    ]
     keep.extend(r for r in regions if r not in mergeable)
 
     by_col: dict[int, list[Region]] = {}
@@ -349,9 +368,10 @@ def _restack_overlaps(regions: list[Region], page_h: float) -> list[Region]:
 def _drop_duplicate_fragments(regions: list[Region]) -> list[Region]:
     """Drop short boxes whose text is already contained in a larger region."""
     textual = [(r, " ".join((r.text or "").split())) for r in regions if (r.text or "").strip()]
+    reserved = _figure_rects(regions)
     drop: set[str] = set()
     for r, text in textual:
-        if r.passthrough or len(text) < 36:
+        if r.passthrough or len(text) < 36 or _is_row(r, reserved):
             continue
         for other, other_text in textual:
             if other is r:

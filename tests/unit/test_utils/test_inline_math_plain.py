@@ -21,3 +21,30 @@ from utils.math_omml import inline_math_to_plain
 )
 def test_inline_math_becomes_plain_text(src, expected):
     assert inline_math_to_plain(src) == expected
+
+
+@pytest.mark.parametrize(
+    "src, expected",
+    [
+        # Power Topologies Handbook p.86: nested arguments came out as
+        # "frac1f_switch · fracV_out + V_fV_in · fracnₛnₚ".
+        (
+            "FET on: \\( t_{1} = \\frac{1}{f_{switch}} \\cdot "
+            "\\frac{V_{out} + V_{f}}{V_{in} \\cdot \\frac{n_{s}}{n_{p}}} \\)",
+            "FET on: t₁ = 1/f_switch · (V_out + V_f)/(V_in · nₛ/nₚ)",
+        ),
+        ("\\( I_{mag} = \\frac{V_{in} \\cdot t_{1}}{L_{p}} \\)", "I_mag = (V_in · t₁)/Lₚ"),
+        ("\\( t_{1} = \\sqrt{2 \\cdot I_{out}} \\)", "t₁ = √(2 · I_out)"),
+        ("$\\frac{1}{2}$", "1/2"),
+    ],
+)
+def test_nested_fractions_stay_readable(src, expected):
+    assert inline_math_to_plain(src) == expected
+
+
+def test_ocr_doubled_braces_are_still_collapsed():
+    """`{{x}}` is OCR noise; `}}` closing two nested groups is not."""
+    from utils.math_omml import sanitize_latex_fragment
+
+    assert sanitize_latex_fragment("x^{{2}}") == "x^{2}"
+    assert sanitize_latex_fragment("\\frac{1}{f_{switch}}") == "\\frac{1}{f_{switch}}"

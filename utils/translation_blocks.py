@@ -14,6 +14,7 @@ from core.spatial.grouping import (
     group_lines_to_blocks,
     is_full_width_element,
 )
+from utils.math_omml import is_formula_row
 from utils.translation_elements import is_heading_label, should_skip_label
 
 # "1. …", "2) …", "б) …", "• …": a list item starts its own block — gluing the
@@ -123,7 +124,12 @@ def _merge_grouping_elements(
 
     spanning: List[dict] = []
     columnable: List[dict] = []
+    formula_rows: List[dict] = []
     for el in elements:
+        if is_formula_row(el.get("text_content") or ""):
+            # A "label: formula" row stays its own row, as on the page.
+            formula_rows.append(el)
+            continue
         if is_heading_label(el.get("label") or ""):
             columnable.append(el)
             continue
@@ -156,6 +162,9 @@ def _merge_grouping_elements(
             )
         )
         block_counter += 1
+
+    for el in formula_rows:
+        _emit_single(el)
 
     if spanning:
         spanning.sort(key=lambda e: (e.get("bbox_y1", 0), e.get("bbox_x1", 0)))
