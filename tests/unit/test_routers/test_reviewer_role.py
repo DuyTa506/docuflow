@@ -32,12 +32,42 @@ def reviewer_client(mock_db, reviewer_user):
 
 class TestReviewerWriteGuard:
     def test_every_document_route_carries_the_guard(self):
-        """A new document router included without the guard would let reviewers write."""
-        routes = [r for r in app.routes if getattr(r, "path", "").startswith("/api/v2/documents")]
+        """A new document router included without the guard would let reviewers write.
+
+        Checked by calling each route, not by reading ``app.routes``: FastAPI 0.16x
+        keeps an included router wrapped instead of copying its routes onto the app.
+        """
+        import re
+
+        def leaf_routes(routes):
+            for r in routes:
+                inner = getattr(r, "original_router", None)  # FastAPI >= 0.16x wrapper
+                if inner is not None:
+                    yield from leaf_routes(inner.routes)
+                else:
+                    yield r
+
+        routes = [
+            r
+            for r in leaf_routes(app.routes)
+            if getattr(r, "path", "").startswith("/api/v2/documents")
+            and getattr(r, "methods", None)
+        ]
         assert routes
-        for route in routes:
-            calls = {d.call for d in route.dependant.dependencies}
-            assert reviewer_write_guard in calls, route.path
+
+        def teapot():
+            raise HTTPException(status_code=418, detail="guard ran")
+
+        app.dependency_overrides[reviewer_write_guard] = teapot
+        try:
+            client = TestClient(app, raise_server_exceptions=False)
+            for route in routes:
+                url = re.sub(r"\{[^}]+\}", "X1", route.path)
+                method = sorted(route.methods - {"HEAD"})[0]
+                resp = client.request(method, url)
+                assert resp.status_code == 418, f"{method} {route.path}"
+        finally:
+            app.dependency_overrides.clear()
 
     @pytest.mark.parametrize(
         "method,url",

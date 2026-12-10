@@ -2,6 +2,7 @@
 Unit tests for SearchService pagination correctness.
 """
 
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -101,7 +102,8 @@ def _filter_sql(db, dialect, inline_params=False) -> str:
                     parts.append(str(compiled) % {k: f"'{v}'" for k, v in compiled.params.items()})
                 else:
                     parts.append(str(compiled))
-    return "\n".join(parts)
+    # SQLAlchemy 2.1 renders explicit casts ('simple'::REGCONFIG); 2.0 does not.
+    return re.sub(r"::[A-Z]+", "", "\n".join(parts))
 
 
 def _search_postgres(search_in, query="điện", inline_params=False):

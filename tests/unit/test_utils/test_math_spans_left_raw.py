@@ -11,6 +11,7 @@ import pytest
 from docx import Document
 
 from utils.markdown_docx import _add_inline_runs, _add_latex_text_fallback
+from utils.markdown_pandoc import is_pandoc_available
 from utils.math_omml import inline_math_to_plain, latex_to_plain
 
 
@@ -232,6 +233,7 @@ class TestThirdPass:
         assert unescape_literal_newlines(r"\( \nu_{2} \) a\nb") == "\\( \\nu_{2} \\) a\nb"
         assert unescape_literal_newlines(r"x \neq y\r\nZ") == "x \\neq y\nZ"
 
+    @pytest.mark.skipif(not is_pandoc_available(), reason="equations are typeset by pandoc")
     def test_table_cell_with_nu_renders_as_math(self):
         from docx import Document as D
 
