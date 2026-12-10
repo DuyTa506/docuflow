@@ -343,6 +343,58 @@ class TestGetDocumentText:
         mock_repo.get_pages.assert_called_once_with("DOC_001")
         mock_repo.count_pages.assert_not_called()
 
+    def _get_window(self, client, query, *, total=5, rows=(), normalized=None):
+        mock_dt = _dt()
+        if normalized is not None:
+            mock_dt.normalized_content = normalized
+        with patch("serving.routers.documents_router.DocumentRepository") as MockRepo:
+            mock_repo = MagicMock()
+            MockRepo.return_value = mock_repo
+            mock_repo.get.return_value = _doc()
+            mock_repo.get_digitized_text.return_value = mock_dt
+            mock_repo.count_pages.return_value = total
+            mock_repo.get_pages.return_value = list(rows)
+            resp = client.get(f"/api/v2/documents/DOC_001/text?{query}")
+        assert resp.status_code == 200
+        return mock_repo, resp.json()
+
+    def test_page_from_fetches_one_page_with_an_offset(self, client):
+        normalized = "\n\n---\n\n".join(f"Norm {i}" for i in range(1, 6))
+        rows = [MagicMock(page_number=3, markdown_content="Page three")]
+        mock_repo, data = self._get_window(
+            client, "page_from=3&preview_pages=1", rows=rows, normalized=normalized
+        )
+        mock_repo.get_pages.assert_called_once_with("DOC_001", limit=1, offset=2)
+        assert data["ocr_content"] == "Page three"
+        assert data["normalized_content"] == "Norm 3"
+        assert data["total_pages"] == 5
+        assert data["page_from"] == 3
+        assert data["page_to"] == 3
+        assert data["truncated"] is True
+
+    def test_page_from_past_the_end_is_empty_not_an_error(self, client):
+        normalized = "\n\n---\n\n".join(f"Norm {i}" for i in range(1, 6))
+        mock_repo, data = self._get_window(
+            client, "page_from=9&preview_pages=1", normalized=normalized
+        )
+        mock_repo.get_pages.assert_not_called()
+        assert data["ocr_content"] == ""
+        assert data["normalized_content"] == ""
+        assert data["total_pages"] == 5
+        assert data["page_from"] == 9
+        assert data["page_to"] is None
+        assert data["truncated"] is True
+
+    def test_first_page_window_reports_its_range(self, client):
+        rows = [MagicMock(page_number=i, markdown_content=f"P{i}") for i in (1, 2)]
+        _, data = self._get_window(client, "preview_pages=2", rows=rows)
+        assert data["page_from"] == 1
+        assert data["page_to"] == 2
+
+    def test_page_from_must_be_positive(self, client):
+        resp = client.get("/api/v2/documents/DOC_001/text?page_from=0&preview_pages=1")
+        assert resp.status_code == 422
+
 
 class TestDownloadDocumentText:
     def test_download_docx_returns_original_file(self, client):
@@ -535,6 +587,61 @@ class TestDownloadDocumentText:
         assert resp.status_code == 200
         threaded_targets = [c.args[0] for c in mock_to_thread.call_args_list]
         assert mock_build_resp in threaded_targets
+
+
+def _one_page_pdf() -> bytes:
+    import fitz
+
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "page 2")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+class TestOcrPageView:
+    """GET /text/pages/{n}/view — one page of the OCR PDF for the result viewer."""
+
+    def test_returns_one_inline_pdf_page(self, client):
+        import fitz
+
+        with patch("serving.routers.documents_router.export_service") as mock_exp:
+            mock_exp.ocr_page_pdf.return_value = _one_page_pdf()
+            resp = client.get("/api/v2/documents/DOC_001/text/pages/2/view")
+
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/pdf"
+        assert resp.headers["content-disposition"].startswith("inline")
+        assert fitz.open(stream=resp.content, filetype="pdf").page_count == 1
+        assert mock_exp.ocr_page_pdf.call_args.args[2] == 2
+
+    def test_missing_page_is_404(self, client):
+        with patch("serving.routers.documents_router.export_service") as mock_exp:
+            mock_exp.ocr_page_pdf.side_effect = FileNotFoundError("Page 9 not found")
+            resp = client.get("/api/v2/documents/DOC_001/text/pages/9/view")
+        assert resp.status_code == 404
+
+    def test_word_source_is_409(self, client):
+        from services.export_service import PageViewUnavailable
+
+        with patch("serving.routers.documents_router.export_service") as mock_exp:
+            mock_exp.ocr_page_pdf.side_effect = PageViewUnavailable("Word document")
+            resp = client.get("/api/v2/documents/DOC_001/text/pages/1/view")
+        assert resp.status_code == 409
+
+    def test_page_zero_is_rejected(self, client):
+        assert client.get("/api/v2/documents/DOC_001/text/pages/0/view").status_code == 422
+
+    def test_unknown_document_is_404(self, client):
+        assert client.get("/api/v2/documents/DOC_999/text/pages/1/view").status_code == 404
+
+    def test_access_denied_returns_403(self, client):
+        with patch(
+            "serving.routers.documents_router.get_authorized_document",
+            side_effect=HTTPException(status_code=403, detail="Access denied"),
+        ):
+            resp = client.get("/api/v2/documents/DOC_001/text/pages/1/view")
+        assert resp.status_code == 403
 
 
 class TestUploadDocumentText:
@@ -749,3 +856,33 @@ class TestReviewSyncFilters:
     )
     def test_unknown_values_are_rejected(self, client, url):
         assert client.get(url).status_code == 422
+
+
+class TestGetPageImage:
+    """One page is looked up by number; the document's other pages are never loaded."""
+
+    def test_streams_the_stored_image_of_that_page_only(self, client):
+        from fastapi.responses import Response
+
+        page = MagicMock(page_number=3, image_key="documents/DOC_001/pages/3.jpg")
+        with (
+            patch("serving.routers.documents_router.DocumentRepository") as MockRepo,
+            patch("services.object_storage.get_object_storage") as storage,
+            patch(
+                "serving.routers.documents_router.build_stored_file_response",
+                return_value=Response(content=b"jpg", media_type="image/jpeg"),
+            ) as build,
+        ):
+            MockRepo.return_value.get_page.return_value = page
+            storage.return_value.exists.return_value = True
+            resp = client.get("/api/v2/documents/DOC_001/pages/3/image")
+        assert resp.status_code == 200
+        MockRepo.return_value.get_page.assert_called_once_with("DOC_001", 3)
+        MockRepo.return_value.get_pages.assert_not_called()
+        assert build.call_args.args[0] == "documents/DOC_001/pages/3.jpg"
+
+    def test_missing_page_is_404(self, client):
+        with patch("serving.routers.documents_router.DocumentRepository") as MockRepo:
+            MockRepo.return_value.get_page.return_value = None
+            resp = client.get("/api/v2/documents/DOC_001/pages/9/image")
+        assert resp.status_code == 404

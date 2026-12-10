@@ -108,6 +108,53 @@ class TestGetTranslation:
             resp = client.get("/api/v2/documents/DOC_001/translations/TRANS_999")
         assert resp.status_code == 404
 
+    def _get_window(self, client, query, mock_t, *, doc_pages=5):
+        with (
+            patch("serving.routers.translation_router.TranslationRepository") as MockRepo,
+            patch("serving.routers.translation_router.DocumentRepository") as MockDocRepo,
+        ):
+            MockRepo.return_value.get.return_value = mock_t
+            MockDocRepo.return_value.count_pages.return_value = doc_pages
+            MockDocRepo.return_value.get_pages.return_value = []
+            resp = client.get(f"/api/v2/documents/DOC_001/translations/TRANS_001?{query}")
+        assert resp.status_code == 200
+        return resp.json()
+
+    @staticmethod
+    def _element_translation():
+        import json
+
+        mock_t = _translation()
+        mock_t.translation_mode = "element_based"
+        mock_t.translated_elements = json.dumps(
+            [{"page_number": p, "text_content": f"Trang {p}"} for p in (1, 2, 3, 4)]
+        )
+        return mock_t
+
+    def test_page_from_returns_only_that_page_of_elements(self, client):
+        data = self._get_window(client, "page_from=3&preview_pages=1", self._element_translation())
+        assert data["translated_content"] == "Trang 3"
+        assert data["total_pages"] == 4
+        assert data["page_from"] == 3
+        assert data["page_to"] == 3
+        assert data["truncated"] is True
+
+    def test_page_from_past_the_end_is_empty_not_an_error(self, client):
+        data = self._get_window(client, "page_from=7&preview_pages=1", self._element_translation())
+        assert data["translated_content"] == ""
+        assert data["total_pages"] == 4
+        assert data["page_to"] is None
+        assert data["truncated"] is True
+
+    def test_flat_translation_pages_by_breaks_and_document_total(self, client):
+        mock_t = _translation()
+        mock_t.translated_content = "\n\n---\n\n".join(f"Trang {p}" for p in (1, 2, 3))
+        data = self._get_window(client, "page_from=2&preview_pages=1", mock_t, doc_pages=3)
+        assert data["translated_content"] == "Trang 2"
+        assert data["total_pages"] == 3
+        assert data["page_from"] == 2
+        assert data["page_to"] == 2
+
 
 class TestUploadTranslation:
     def test_success(self, client):
@@ -229,6 +276,74 @@ class TestDownloadTranslation:
                     "/api/v2/documents/DOC_001/translations/TRANS_001/download?source=flat"
                 )
         assert resp.status_code == 200
+
+
+class TestTranslationPageView:
+    """GET /translations/{tid}/pages/{n}/view — one page of the translation PDF."""
+
+    def _get(self, client, url, *, translation=None, page_pdf=None, error=None):
+        with (
+            patch("serving.routers.translation_router.export_service") as mock_exp,
+            patch("serving.routers.translation_router.TranslationRepository") as MockTransRepo,
+        ):
+            MockTransRepo.return_value.get.return_value = translation
+            if error is not None:
+                mock_exp.translation_page_pdf.side_effect = error
+            else:
+                mock_exp.translation_page_pdf.return_value = page_pdf
+            return client.get(url), mock_exp
+
+    def test_returns_one_inline_pdf_page(self, client):
+        import fitz
+
+        doc = fitz.open()
+        doc.new_page().insert_text((72, 72), "trang 120")
+        pdf = doc.tobytes()
+        resp, mock_exp = self._get(
+            client,
+            "/api/v2/documents/DOC_001/translations/TRANS_001/pages/120/view",
+            translation=_translation(),
+            page_pdf=pdf,
+        )
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "application/pdf"
+        assert resp.headers["content-disposition"].startswith("inline")
+        assert fitz.open(stream=resp.content, filetype="pdf").page_count == 1
+        assert mock_exp.translation_page_pdf.call_args.args[3] == 120
+
+    def test_unknown_translation_is_404(self, client):
+        resp, _ = self._get(
+            client, "/api/v2/documents/DOC_001/translations/NOPE/pages/1/view", translation=None
+        )
+        assert resp.status_code == 404
+
+    def test_missing_page_or_output_is_404(self, client):
+        resp, _ = self._get(
+            client,
+            "/api/v2/documents/DOC_001/translations/TRANS_001/pages/999/view",
+            translation=_translation(),
+            error=FileNotFoundError("Page 999 not found"),
+        )
+        assert resp.status_code == 404
+
+    def test_no_page_layout_is_409(self, client):
+        from services.export_service import PageViewUnavailable
+
+        resp, _ = self._get(
+            client,
+            "/api/v2/documents/DOC_001/translations/TRANS_001/pages/1/view",
+            translation=_translation(),
+            error=PageViewUnavailable("flat"),
+        )
+        assert resp.status_code == 409
+
+    def test_access_denied_returns_403(self, client):
+        with patch(
+            "serving.routers.translation_router.get_authorized_document",
+            side_effect=HTTPException(status_code=403, detail="Access denied"),
+        ):
+            resp = client.get("/api/v2/documents/DOC_001/translations/TRANS_001/pages/1/view")
+        assert resp.status_code == 403
 
 
 class TestStartTranslationExtractionPrecondition:

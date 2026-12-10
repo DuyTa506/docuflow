@@ -179,6 +179,31 @@ class TestGetPages:
 
         assert [p.page_number for p in pages] == [1, 2]
 
+    def test_get_pages_with_offset_skips_earlier_pages(self, test_db_session):
+        doc_id = _seed_document(test_db_session)
+        test_db_session.add(Page(document_id=doc_id, page_number=2, markdown_content="# Two"))
+        test_db_session.add(Page(document_id=doc_id, page_number=3, markdown_content="# Three"))
+        test_db_session.commit()
+
+        repo = DocumentRepository(test_db_session)
+        pages = repo.get_pages(doc_id, limit=1, offset=1)
+
+        assert [p.page_number for p in pages] == [2]
+
+    def test_get_page_returns_the_row_with_that_number(self, test_db_session):
+        doc_id = _seed_document(test_db_session)
+        test_db_session.add(Page(document_id=doc_id, page_number=2, markdown_content="# Two"))
+        test_db_session.commit()
+
+        page = DocumentRepository(test_db_session).get_page(doc_id, 2)
+
+        assert page is not None and page.markdown_content == "# Two"
+
+    def test_get_page_past_the_end_is_none(self, test_db_session):
+        doc_id = _seed_document(test_db_session)
+
+        assert DocumentRepository(test_db_session).get_page(doc_id, 5) is None
+
 
 class TestCountElements:
     def test_count_elements_returns_total(self, test_db_session):

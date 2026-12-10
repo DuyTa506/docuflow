@@ -25,6 +25,8 @@ _CSP = (
     "img-src 'self' data: blob:; "
     "font-src 'self' data:; "
     "connect-src 'self'; "
+    # The result viewer frames one fetched PDF page from a blob: URL it created.
+    "frame-src 'self' blob:; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "form-action 'self'; "

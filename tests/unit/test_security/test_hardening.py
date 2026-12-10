@@ -41,6 +41,15 @@ class TestSecurityHeaders:
         assert f"script-src-attr 'unsafe-hashes' 'sha256-{digest}'" in csp
         assert "'unsafe-inline'" not in csp.split("style-src")[0]
 
+    def test_the_result_viewer_may_frame_its_own_blob_pdf_only(self, anon):
+        """The page viewer shows a fetched PDF page from a blob: URL in an iframe.
+
+        Under default-src 'self' Chrome refused to frame it; nothing else may be framed.
+        """
+        csp = anon.get("/health/live").headers["content-security-policy"]
+        assert "frame-src 'self' blob:;" in csp
+        assert "frame-ancestors 'none'" in csp
+
     def test_api_responses_are_not_cacheable(self, anon):
         resp = anon.get("/api/v2/auth/me")
         assert resp.headers["cache-control"] == "no-store"
