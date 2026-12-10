@@ -5,10 +5,12 @@ Full-text search across documents, text content, keywords, and translations.
 Returns the same item shape as GET /api/v2/documents (DocumentListItem).
 """
 
+from functools import reduce
 from typing import List, Optional, Set, Tuple
 
-from sqlalchemy import func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy import func, literal_column, or_
+from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy.orm import Session, load_only
 
 from data.db_models import (
     DigitizedText,
@@ -18,6 +20,7 @@ from data.db_models import (
     Task,
     Translation,
 )
+from data.search_vectors import space_han
 from services.document_review_service import review_fields
 from utils.digest_format import document_display_title
 
@@ -37,6 +40,7 @@ class SearchService:
         is_admin: bool = False,
         review_status: Optional[str] = None,
         sync_status: Optional[str] = None,
+        scope=None,
     ) -> dict:
         """
         Search across specified fields.
@@ -44,6 +48,9 @@ class SearchService:
         *search_in* can include: ``title``, ``content``, ``keywords``, ``translations``.
         Defaults to all four. ``review_status`` / ``sync_status`` narrow every field's
         matches (the library-sync page: approved, optionally only synced).
+        ``scope`` is the caller's visibility filter on ``Document``
+        (services/document_access.visible_documents); without it a non-admin
+        sees only ``user_id``'s own documents.
 
         Returns ``{"items": [...], "total": int, "query": str}`` where each item
         matches ``DocumentListItem`` (+ optional ``snippet``, ``match_field``).
@@ -57,7 +64,9 @@ class SearchService:
         pattern = f"%{query}%"
         matches: List[Tuple[str, str, str]] = []  # (doc_id, snippet, match_field)
         seen_ids: Set[str] = set()
-        visible_ids = self._visible_doc_ids(db, user_id, is_admin)
+        if scope is None and not is_admin and user_id:
+            scope = Document.user_id == user_id
+        visible_ids = self._visible_doc_ids(db, scope)
         is_postgres = db.get_bind().dialect.name == "postgresql"
 
         def _allow(doc_id: str) -> bool:
@@ -70,8 +79,8 @@ class SearchService:
             q = db.query(Document).filter(
                 or_(Document.title.ilike(pattern), book_title.ilike(pattern))
             )
-            if visible_ids is not None:
-                q = q.filter(Document.user_id == user_id)
+            if scope is not None:
+                q = q.filter(scope)
             for d in q.all():
                 if d.id not in seen_ids and _allow(d.id):
                     matches.append((d.id, d.title, "title"))
@@ -79,18 +88,27 @@ class SearchService:
 
         # 2. Content search (normalized text preferred; Postgres FTS when available)
         if "content" in search_in:
-            dt_q = db.query(DigitizedText).join(Document, DigitizedText.document_id == Document.id)
-            if is_postgres:
-                ts_query = func.plainto_tsquery("simple", query)
-                ts_vector = func.to_tsvector(
-                    "simple",
-                    func.coalesce(DigitizedText.normalized_content, ""),
+            dt_q = (
+                db.query(DigitizedText)
+                .options(
+                    load_only(
+                        DigitizedText.document_id,
+                        DigitizedText.normalized_content,
+                        DigitizedText.normalized_content_key,
+                    )
                 )
-                dt_q = dt_q.filter(ts_vector.op("@@")(ts_query))
-            else:
-                dt_q = dt_q.filter(DigitizedText.normalized_content.ilike(pattern))
-            if visible_ids is not None:
-                dt_q = dt_q.filter(Document.user_id == user_id)
+                .join(Document, DigitizedText.document_id == Document.id)
+            )
+            dt_q = dt_q.filter(
+                self._word_match(
+                    "digitized_texts.normalized_content_tsv",
+                    DigitizedText.normalized_content,
+                    query,
+                    is_postgres,
+                )
+            )
+            if scope is not None:
+                dt_q = dt_q.filter(scope)
             for dt in dt_q.limit(limit + offset + 50).all():
                 if dt.document_id in seen_ids:
                     continue
@@ -112,8 +130,8 @@ class SearchService:
                 .join(Document, DocumentKeyword.document_id == Document.id)
                 .filter(Keyword.keyword_name.ilike(pattern))
             )
-            if visible_ids is not None:
-                kw_q = kw_q.filter(Document.user_id == user_id)
+            if scope is not None:
+                kw_q = kw_q.filter(scope)
             for assoc, kw, doc in kw_q.all():
                 if doc.id in seen_ids:
                     continue
@@ -130,11 +148,19 @@ class SearchService:
         if "translations" in search_in:
             trans_q = (
                 db.query(Translation)
+                .options(load_only(Translation.document_id, Translation.translated_content))
                 .join(Document, Translation.document_id == Document.id)
-                .filter(Translation.translated_content.ilike(pattern))
+                .filter(
+                    self._word_match(
+                        "translations.translated_content_tsv",
+                        Translation.translated_content,
+                        query,
+                        is_postgres,
+                    )
+                )
             )
-            if visible_ids is not None:
-                trans_q = trans_q.filter(Document.user_id == user_id)
+            if scope is not None:
+                trans_q = trans_q.filter(scope)
             if language:
                 trans_q = trans_q.filter(Translation.target_language == language)
             for t in trans_q.limit(limit + offset + 50).all():
@@ -160,11 +186,23 @@ class SearchService:
         return {"items": items, "total": total, "query": query}
 
     @staticmethod
-    def _visible_doc_ids(db: Session, user_id: Optional[str], is_admin: bool) -> Optional[Set[str]]:
+    def _word_match(tsv_column: str, text_column, query: str, is_postgres: bool):
+        """Postgres: words in the stored tsvector column (GIN; never re-parses the
+        text, even on a seq scan). Each whitespace piece is a phrase, Han characters
+        spaced like the index so they must be adjacent; pieces are ANDed.
+        Elsewhere (SQLite tests): substring ILIKE."""
+        if is_postgres:
+            tsv = literal_column(tsv_column, type_=TSVECTOR)
+            phrases = [func.phraseto_tsquery("simple", space_han(p)) for p in query.split()]
+            return tsv.op("@@")(reduce(lambda a, b: a.op("&&")(b), phrases))
+        return text_column.ilike(f"%{query}%")
+
+    @staticmethod
+    def _visible_doc_ids(db: Session, scope) -> Optional[Set[str]]:
         """Return None when all documents are visible (admin), else allowed doc IDs."""
-        if is_admin or not user_id:
+        if scope is None:
             return None
-        rows = db.query(Document.id).filter(Document.user_id == user_id).all()
+        rows = db.query(Document.id).filter(scope).all()
         return {row[0] for row in rows}
 
     @staticmethod

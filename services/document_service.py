@@ -8,6 +8,7 @@ import asyncio
 import logging
 import mimetypes
 import os
+import weakref
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -22,6 +23,42 @@ from services.normalization_service import NormalizationService
 from services.task_manager import TaskManager, task_manager
 
 logger = logging.getLogger(__name__)
+
+# Background OCR export prebuilds (strong refs so they are not collected mid-run)
+# and, per event loop, the semaphore that runs them one document at a time.
+_export_prebuilds: set = set()
+_prebuild_gates: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def schedule_ocr_export_prebuild(document_id: str) -> asyncio.Task:
+    """Build the OCR downloads of a just-extracted document, best-effort.
+
+    Not awaited by the extraction: four exports of a large book took up to
+    25 min, which kept the EXTRACT task RUNNING and its per-user slot taken
+    while the LLM sat idle. This runs on the caller's loop (the API for the
+    legacy path, the extraction worker under Temporal) with no task row, so
+    admission never counts it. A restart drops it; a download then builds the
+    missing export on demand under the same cache key.
+    """
+    loop = asyncio.get_running_loop()
+    gate = _prebuild_gates.get(loop)
+    if gate is None:
+        gate = _prebuild_gates[loop] = asyncio.Semaphore(1)
+
+    async def _prebuild() -> None:
+        from services.export_service import export_service
+
+        async with gate:
+            try:
+                with get_db_manager().session() as db:
+                    await export_service.cache_ocr_exports_after_extract(db, document_id)
+            except Exception:
+                logger.exception("OCR export prebuild failed for %s", document_id)
+
+    task = loop.create_task(_prebuild())
+    _export_prebuilds.add(task)
+    task.add_done_callback(_export_prebuilds.discard)
+    return task
 
 
 def _failed_ocr_page_numbers(session, document_id: str) -> list[int]:
@@ -353,59 +390,13 @@ class DocumentService(BaseTaskService):
                 and repo.get_digitized_text(document_id) is not None
                 and repo.count_pages(document_id) > 0
             ):
-                file_path = doc.file_path
-                fmt = doc.format or ""
                 total_pages = doc.total_pages or repo.count_pages(document_id) or 1
                 element_count = repo.count_elements(document_id)
-                resolved_mode = (
-                    "docx"
-                    if fmt in ("doc", "docx")
-                    else ("image" if fmt == "image" else "pdf_hybrid")
-                )
                 from services.export_service import export_service
 
                 export_service.invalidate_ocr_exports(document_id)
 
-                async def _cache_exports_only() -> None:
-                    dbm = get_db_manager()
-                    with dbm.session() as db2:
-                        if task_id:
-                            TaskManager.update_progress(
-                                db2,
-                                task_id,
-                                98,
-                                "Đang chuẩn bị xuất DOCX và PDF…",
-                                {
-                                    "version": 1,
-                                    "pipeline": "extract",
-                                    "phase": "exporting",
-                                    "mode": resolved_mode,
-                                    "unit_kind": "export",
-                                    "units_done": 0,
-                                    "units_total": 1,
-                                    "attempt": attempt,
-                                },
-                            )
-                        await export_service.cache_ocr_exports_after_extract(db2, document_id)
-                        if task_id:
-                            TaskManager.update_progress(
-                                db2,
-                                task_id,
-                                100,
-                                "Hoàn tất",
-                                {
-                                    "version": 1,
-                                    "pipeline": "extract",
-                                    "phase": "exporting",
-                                    "mode": resolved_mode,
-                                    "unit_kind": "export",
-                                    "units_done": 1,
-                                    "units_total": 1,
-                                    "attempt": attempt,
-                                },
-                            )
-
-                await _cache_exports_only()
+                schedule_ocr_export_prebuild(document_id)
                 failed_ocr_pages = _failed_ocr_page_numbers(db, document_id)
                 return {
                     "pages_processed": total_pages,
@@ -431,7 +422,7 @@ class DocumentService(BaseTaskService):
 
             storage = get_object_storage()
             local_path = storage.resolve_local_or_key(file_path)
-            return await self._run_extraction_body(
+            result = await self._run_extraction_body(
                 document_id,
                 file_path=local_path,
                 storage_key=file_path,
@@ -442,6 +433,9 @@ class DocumentService(BaseTaskService):
                 resume=resume,
                 attempt=attempt,
             )
+            # After, not inside, the task: its COMPLETED and slot come first.
+            schedule_ocr_export_prebuild(document_id)
+            return result
         except Exception:
             if mark_failed_on_error:
                 with db_manager.session() as db:
@@ -1139,49 +1133,6 @@ class DocumentService(BaseTaskService):
                     task_type="BUILD_TREE",
                     coro=_auto_build_tree(),
                 )
-
-        async def _cache_exports_after_extract() -> None:
-            dbm = get_db_manager()
-            with dbm.session() as db2:
-                from services.export_service import export_service
-
-                if task_id:
-                    TaskManager.update_progress(
-                        db2,
-                        task_id,
-                        98,
-                        "Đang chuẩn bị xuất DOCX và PDF…",
-                        {
-                            "version": 1,
-                            "pipeline": "extract",
-                            "phase": "exporting",
-                            "mode": resolved_mode,
-                            "unit_kind": "export",
-                            "units_done": 0,
-                            "units_total": 1,
-                            "attempt": attempt,
-                        },
-                    )
-                await export_service.cache_ocr_exports_after_extract(db2, document_id)
-                if task_id:
-                    TaskManager.update_progress(
-                        db2,
-                        task_id,
-                        100,
-                        "Hoàn tất",
-                        {
-                            "version": 1,
-                            "pipeline": "extract",
-                            "phase": "exporting",
-                            "mode": resolved_mode,
-                            "unit_kind": "export",
-                            "units_done": 1,
-                            "units_total": 1,
-                            "attempt": attempt,
-                        },
-                    )
-
-        await _cache_exports_after_extract()
 
         with db_manager.session() as db:
             stored = _failed_ocr_page_numbers(db, document_id)

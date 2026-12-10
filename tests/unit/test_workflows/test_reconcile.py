@@ -103,3 +103,32 @@ class TestAggregateStatus:
         from services.pipeline.reconcile import aggregate_status
 
         assert aggregate_status([]) is None
+
+
+class TestReconcileStaysOffTheEventLoop:
+    """Status endpoints await this on every poll; its DB reads must run in a thread."""
+
+    def test_open_row_lookup_runs_in_a_worker_thread(self):
+        import asyncio
+        from unittest.mock import MagicMock, patch
+
+        from services.pipeline.reconcile import reconcile_document_tasks
+
+        seen = []
+
+        def _enter(*_a):
+            try:
+                asyncio.get_running_loop()
+                seen.append(True)
+            except RuntimeError:
+                seen.append(False)
+            db = MagicMock()
+            db.query.return_value.filter.return_value.all.return_value = []
+            return db
+
+        manager = MagicMock()
+        manager.session.return_value.__enter__.side_effect = _enter
+        manager.session.return_value.__exit__.return_value = False
+        with patch("data.database.get_db_manager", return_value=manager):
+            assert asyncio.run(reconcile_document_tasks("DOC_001")) == 0
+        assert seen == [False]

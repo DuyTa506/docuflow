@@ -1,5 +1,7 @@
 """Pipeline status for digest workflow (UI polling)."""
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -19,7 +21,8 @@ async def get_pipeline_status(
     _user: User = Depends(get_current_user),
 ):
     """Aggregate digest pipeline status from documents.pipeline_* mirror."""
-    get_authorized_document(document_id, _user, db)
+    # DB work runs in a thread; only the Temporal reconcile stays on the loop.
+    await asyncio.to_thread(get_authorized_document, document_id, _user, db)
 
     # Lazy reconcile: a workflow that died without finalising leaves this
     # mirror RUNNING forever. Correcting it when somebody looks costs one
@@ -28,7 +31,10 @@ async def get_pipeline_status(
 
     if await reconcile_document_tasks(document_id):
         db.expire_all()
+    return await asyncio.to_thread(_pipeline_status, document_id, db)
 
+
+def _pipeline_status(document_id: str, db: Session) -> dict:
     doc = db.query(Document).filter(Document.id == document_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")

@@ -55,11 +55,23 @@ class TestTermbase:
             [
                 {"src": "Interior ballistics", "vi": "Đạn đạo trong", "en": "Interior ballistics"},
                 {"src": "", "vi": "x"},
-                {"src": "same", "vi": "same"},
+                {"src": "Power Stage Designer", "vi": "Power Stage Designer"},
             ]
         )
 
-        assert tb == {"Interior ballistics": {"vi": "Đạn đạo trong", "en": "Interior ballistics"}}
+        assert tb["Interior ballistics"] == {"vi": "Đạn đạo trong", "en": "Interior ballistics"}
+        assert "" not in tb
+
+    def test_a_term_left_in_its_source_form_is_a_keep_row(self):
+        """«Power Stage Designer» (a TI tool) was dropped as "translating nothing", and the
+        translation then rendered it «Thiết kế tầng công suất»."""
+        tb = parse_termbase([{"src": "Power Stage Designer", "vi": "Power Stage Designer"}])
+
+        assert tb["Power Stage Designer"] == {
+            "vi": "Power Stage Designer",
+            "en": "Power Stage Designer",
+            "keep": True,
+        }
 
     def test_missing_en_falls_back_to_the_source_term(self):
         tb = parse_termbase([{"src": "Wound ballistics", "vi": "Đạn đạo vết thương"}])
@@ -71,7 +83,7 @@ class TestTermbase:
 
         clause = glossary_clause(termbase_glossary(tb), "the shaped charge jet")
 
-        assert "Shaped charge → Đạn lõm" in clause
+        assert "Shaped charge → đạn lõm" in clause
 
     def test_glossary_clause_honours_a_larger_limit(self):
         glossary = {f"term{i}": f"thuật ngữ {i}" for i in range(30)}
@@ -112,7 +124,9 @@ class TestMergeTermbase:
     def test_an_entry_already_in_the_termbase_survives_a_rerun(self):
         from utils.domain_profile import merge_termbase
 
-        existing = {"Interior Ballistics": {"vi": "Đạn đạo trong nòng", "en": "Interior Ballistics"}}
+        existing = {
+            "Interior Ballistics": {"vi": "Đạn đạo trong nòng", "en": "Interior Ballistics"}
+        }
         generated = {"Interior Ballistics": {"vi": "Đạn đạo trong", "en": "Interior Ballistics"}}
 
         assert merge_termbase(existing, generated)["Interior Ballistics"]["vi"] == (

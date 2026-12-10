@@ -71,7 +71,7 @@ def _own_job(job_id: str, client: IntegrationClient, db: Session) -> Integration
 
 
 @router.get("/ping")
-async def ping(client: IntegrationClient = Depends(get_integration_client)):
+def ping(client: IntegrationClient = Depends(get_integration_client)):
     return {"client_id": client.id, "client_name": client.name, "status": client.status}
 
 
@@ -145,7 +145,7 @@ async def submit_job(
 
 
 @router.get("/jobs")
-async def list_jobs(
+def list_jobs(
     external_id: Optional[str] = None,
     status: Optional[str] = None,
     page: int = Query(1, ge=1),
@@ -170,7 +170,7 @@ async def list_jobs(
 
 
 @router.get("/jobs/{job_id}")
-async def get_job(
+def get_job(
     job_id: str,
     client: IntegrationClient = Depends(get_integration_client),
     db: Session = Depends(get_db),
@@ -271,7 +271,7 @@ def _client_view(client: IntegrationClient) -> dict:
 
 
 @router.post("/clients", status_code=201, dependencies=[Depends(require_role("ADMIN"))])
-async def create_client(body: ClientCreate, db: Session = Depends(get_db)):
+def create_client(body: ClientCreate, db: Session = Depends(get_db)):
     """Issue an API key. The key and webhook secret are shown only in this response."""
     if body.callback_url:
         try:
@@ -283,13 +283,13 @@ async def create_client(body: ClientCreate, db: Session = Depends(get_db)):
 
 
 @router.get("/clients", dependencies=[Depends(require_role("ADMIN"))])
-async def list_clients(db: Session = Depends(get_db)):
+def list_clients(db: Session = Depends(get_db)):
     clients = db.query(IntegrationClient).order_by(IntegrationClient.created_at).all()
     return [_client_view(c) for c in clients]
 
 
 @router.delete("/clients/{client_id}", status_code=204, dependencies=[Depends(require_role("ADMIN"))])
-async def revoke_client(client_id: str, db: Session = Depends(get_db)):
+def revoke_client(client_id: str, db: Session = Depends(get_db)):
     client = db.get(IntegrationClient, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")

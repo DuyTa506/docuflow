@@ -10,14 +10,20 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, StrictBool
 from sqlalchemy.orm import Session
 
-from api.dependencies import get_authorized_document, get_current_user, get_db
+from api.dependencies import get_authorized_document, get_current_user, get_db, require_role
 from config.settings import settings
 from data.db_models import IntegrationJob, User
 from services import document_review_service as review
+from services.document_access import ADMIN, REVIEWER
+from services.export_service import export_service
 from services.integration_delivery import deliver_mssql
 from workflows.activities.integration_activities import _sink
 
 router = APIRouter(prefix="/api/v2/documents", tags=["review"])
+
+# Approval and the library push belong to the reviewer ("Hiệu đính, phê duyệt") and ADMIN,
+# not to whoever uploaded the document.
+_approver = require_role(REVIEWER, ADMIN)
 
 
 class ReviewRequest(BaseModel):
@@ -39,21 +45,24 @@ def set_review(
     document_id: str,
     body: ReviewRequest,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_approver),
 ):
     """Approve (or withdraw approval of) the whole document. OCR must be finished."""
     doc = get_authorized_document(document_id, user, db)
     try:
-        return review.set_approved(db, doc, user, approved=body.approved)
+        view = review.set_approved(db, doc, user, approved=body.approved)
     except review.ReviewRefused as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    # The digest's admin block is derived from the approval; a cached export predates it.
+    export_service.invalidate_digest_export(document_id)
+    return view
 
 
 @router.post("/{document_id}/library-sync")
 def sync_to_library(
     document_id: str,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(_approver),
 ):
     """Write the approved document's results into the library database.
 

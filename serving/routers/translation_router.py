@@ -5,6 +5,7 @@ POST /api/v2/documents/{id}/translations                    — Start translatio
 GET  /api/v2/documents/{id}/translations                    — List translations
 GET  /api/v2/documents/{id}/translations/{tid}              — Get specific
 GET  /api/v2/documents/{id}/translations/{tid}/download     — Download as .docx file
+GET  /api/v2/documents/{id}/translations/{tid}/pages/{n}/view — One page of the PDF (inline)
 POST /api/v2/documents/{id}/translations/{tid}/upload       — Override via .txt/.docx file
 """
 
@@ -12,7 +13,7 @@ import asyncio
 import logging
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from api.dependencies import get_authorized_document, get_current_user, get_db
@@ -24,11 +25,11 @@ from api.schemas import (
 )
 from data.db_models import User
 from data.repositories import DocumentRepository, TranslationRepository
-from services.export_service import export_service
+from services.export_service import PageViewUnavailable, export_service
 from services.translation_service import TranslationService
 from utils.file_download import build_bytes_file_response, build_stored_file_response
 from utils.file_upload import extract_text_from_upload
-from utils.preview_text import preview_flat_text, preview_translated_elements
+from utils.preview_text import page_range, preview_flat_text, preview_translated_elements
 from utils.translation_elements import deserialize_translated_elements
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,7 @@ async def cancel_translation(
 
 
 @router.get("/{document_id}/translations", response_model=List[TranslationListItem])
-async def list_translations(
+def list_translations(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -138,13 +139,18 @@ async def list_translations(
 
 
 @router.get("/{document_id}/translations/{translation_id}", response_model=TranslationResponse)
-async def get_translation(
+def get_translation(
     document_id: str,
     translation_id: str,
     preview_pages: Optional[int] = Query(
         None,
         ge=1,
         description="If set, return only a preview of the first N pages.",
+    ),
+    page_from: int = Query(
+        1,
+        ge=1,
+        description="With preview_pages, return pages page_from … page_from+N-1.",
     ),
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -159,8 +165,12 @@ async def get_translation(
 
     content = t.translated_content
     truncated = False
-    total_pages = doc_repo.get_pages(document_id)
-    total_page_count = len(total_pages) if total_pages else None
+    if preview_pages:
+        # A page window must not load every Page row just to count them.
+        total_page_count = doc_repo.count_pages(document_id) or None
+    else:
+        total_pages = doc_repo.get_pages(document_id)
+        total_page_count = len(total_pages) if total_pages else None
 
     if preview_pages and content:
         if t.translation_mode in ("element_based", "block_based") and t.translated_elements:
@@ -168,9 +178,15 @@ async def get_translation(
             if elements:
                 max_page = max((e.get("page_number") or 1) for e in elements)
                 total_page_count = max_page
-                content, truncated = preview_translated_elements(elements, preview_pages)
+                content, truncated = preview_translated_elements(
+                    elements, preview_pages, page_from=page_from
+                )
         else:
-            content, truncated = preview_flat_text(content, preview_pages)
+            content, truncated = preview_flat_text(content, preview_pages, page_from=page_from)
+
+    first_page, last_page = page_range(page_from, preview_pages, total_page_count)
+    if preview_pages and content and last_page is None and total_page_count:
+        content, truncated = "", True
 
     return TranslationResponse(
         id=t.id,
@@ -181,6 +197,8 @@ async def get_translation(
         status=t.status,
         truncated=truncated,
         total_pages=total_page_count,
+        page_from=first_page,
+        page_to=last_page,
         created_at=t.created_at.isoformat() if t.created_at else None,
         updated_at=t.updated_at.isoformat() if t.updated_at else None,
     )
@@ -209,10 +227,13 @@ async def download_translation(
     user: User = Depends(get_current_user),
 ):
     """Download a translation as .docx or .pdf (streamed from MinIO cache)."""
-    doc = get_authorized_document(document_id, user, db)
 
-    trans_repo = TranslationRepository(db)
-    t = trans_repo.get(translation_id, document_id)
+    def _load():
+        # The row carries the MB-sized translation: read it off the event loop.
+        doc = get_authorized_document(document_id, user, db)
+        return doc, TranslationRepository(db).get(translation_id, document_id)
+
+    doc, t = await asyncio.to_thread(_load)
     if not t:
         raise HTTPException(status_code=404, detail="Translation not found")
     if t.status != "COMPLETED":
@@ -242,6 +263,37 @@ async def download_translation(
 
     return await asyncio.to_thread(
         build_stored_file_response, key, download_name=filename, content_type=media_type
+    )
+
+
+@router.get("/{document_id}/translations/{translation_id}/pages/{page_number}/view")
+def view_translation_page(
+    document_id: str,
+    translation_id: str,
+    page_number: int = Path(..., ge=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Page ``page_number`` of the translation PDF download as a 1-page inline PDF.
+
+    404: no such translation / page, or not finished. 409: no page layout (DOCX, flat text).
+    """
+    doc = get_authorized_document(document_id, user, db)
+    t = TranslationRepository(db).get(translation_id, document_id)
+    if not t:
+        raise HTTPException(status_code=404, detail="Translation not found")
+    try:
+        data = export_service.translation_page_pdf(db, doc, t, page_number)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PageViewUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'inline; filename="translation_page_{page_number:04d}.pdf"'
+        },
     )
 
 

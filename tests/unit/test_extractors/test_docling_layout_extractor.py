@@ -186,3 +186,67 @@ class TestDoclingLayoutExtractorIntegration:
         assert "Figure 1" in main.text
         assert main.image_bytes_b64
         assert (main.image_width or 0) > 200
+
+
+class TestParagraphAcrossPages:
+    """Docling gives a paragraph that runs over a page break its whole text on every
+    page it touches. On a book of 478 pages, 61 paragraphs were printed twice and the
+    translation PDF hid 33k characters it had no room for."""
+
+    FULL = (
+        "Several other manuscripts are also amalgamated with literature to meet the "
+        "demand of power. Fault tolerant control is reviewed in [12], while the "
+        "classiﬁcation of inverters is described in detail in Section 2."
+    )
+
+    def test_each_page_keeps_only_its_own_part(self):
+        from services.extractors.docling_layout_extractor import split_across_pages
+
+        page1 = "Several other manuscripts are also amalgamated with litera-\nture to meet the"
+        page2 = "demand of power. Fault tolerant control is reviewed in [12], while the\nclassification of inverters is described in detail in Section 2."
+
+        parts = split_across_pages(self.FULL, [page1, page2])
+
+        assert parts == [
+            "Several other manuscripts are also amalgamated with literature to meet the",
+            "demand of power. Fault tolerant control is reviewed in [12], while the "
+            "classiﬁcation of inverters is described in detail in Section 2.",
+        ]
+
+    def test_without_a_text_layer_the_split_follows_the_box_heights(self):
+        from services.extractors.docling_layout_extractor import split_across_pages
+
+        parts = split_across_pages(self.FULL, ["", ""], weights=[1.0, 3.0])
+
+        assert " ".join(parts) == self.FULL
+        assert len(parts[0]) < len(parts[1])
+        assert not parts[0].endswith(" ") and parts[0].split()[-1] in self.FULL.split()
+
+    def test_the_extractor_gives_each_page_its_part(self):
+        from services.extractors.docling_layout_extractor import DoclingLayoutExtractor
+
+        def prov(page, top, bottom):
+            return SimpleNamespace(
+                page_no=page, bbox=SimpleNamespace(l=50, t=800 - top, r=500, b=800 - bottom)
+            )
+
+        item = SimpleNamespace(
+            label=SimpleNamespace(value="text"),
+            text=self.FULL,
+            prov=[prov(1, 700, 780), prov(2, 60, 120)],
+        )
+
+        class FakeDoc:
+            pages = {n: SimpleNamespace(size=SimpleNamespace(height=800.0)) for n in (1, 2)}
+
+            def iterate_items(self):
+                yield item, 1
+
+        ext = DoclingLayoutExtractor.__new__(DoclingLayoutExtractor)
+        ext._document, ext._fitz_doc, ext.file_path = FakeDoc(), None, "x.pdf"
+        layer = {1: "Several other manuscripts are also amalgamated with literature to meet the"}
+        ext._layer_text = lambda page_no, bbox: layer.get(page_no, "rest of it")
+        ext._build_page_cache()
+
+        assert ext._elements_by_page[1][0].text == layer[1]
+        assert ext._elements_by_page[2][0].text.startswith("demand of power.")

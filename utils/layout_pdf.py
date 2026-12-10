@@ -12,6 +12,7 @@ from typing import Any, Iterable, List, Literal, Optional
 import fitz
 
 from core.constants import OCR_EQUATION_LABELS
+from utils.math_omml import unescape_literal_newlines
 from utils.table_grid import build_table_grid, compact_empty_columns, table_text_to_cell_rows
 
 _MIN_FONT_PT = 6.0
@@ -139,7 +140,7 @@ def _element_dict(elem: Any, *, page_number: int) -> dict:
 
 def _strip_text(text: str) -> str:
     text = _STRIP_HTML_RE.sub("", text or "")
-    return text.replace("\\n", "\n").strip()
+    return unescape_literal_newlines(text).strip()
 
 
 def _bbox_rect(elem: dict, page_w: float, page_h: float) -> fitz.Rect:

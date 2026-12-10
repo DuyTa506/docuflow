@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import inspect, text
 
-from data.database import DEFAULT_DB_PATH, DatabaseManager
+from data.database import DEFAULT_DB_PATH, DatabaseManager, masked_database_url
 
 KEYWORD_EXTRACTIONS_DDL = """
 CREATE TABLE IF NOT EXISTS keyword_extractions (
@@ -72,7 +72,7 @@ def main():
     args = parser.parse_args()
 
     dbm = DatabaseManager(args.database_url)
-    print(f"Migrating: {dbm.database_url}")
+    print(f"Migrating: {masked_database_url(dbm.database_url)}")
 
     with dbm.engine.begin() as conn:
         # 1. summaries.status

@@ -48,10 +48,11 @@ async def translate_table_text(text: str, translate_cells: CellTranslator) -> Op
     cells: List[str] = []
     layout: List[Optional[List[int]]] = []
     for line in lines:
-        if not line.lstrip().startswith("|") or _PIPE_SEPARATOR_RE.match(line):
+        if not line.strip() or _PIPE_SEPARATOR_RE.match(line):
             layout.append(None)
             continue
-        parts = line.split("|")
+        # A caption or note line around the table ("Table 1. …") is one segment.
+        parts = line.split("|") if line.lstrip().startswith("|") else [line]
         layout.append(list(range(len(cells), len(cells) + len(parts))))
         cells.extend(parts)
     cells = await _translate_segments(cells, translate_cells)

@@ -11,6 +11,7 @@ Symptom: a document stuck "RUNNING 75%" in the UI for eleven days.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime
 from enum import Enum
@@ -128,44 +129,14 @@ async def reconcile_document_tasks(document_id: str) -> int:
 
     Called lazily from the status endpoints, so a stuck row is corrected
     exactly when somebody looks at it, and on worker startup for the rest.
+    The DB reads and writes run in a worker thread; only Temporal calls stay
+    on the event loop.
     """
-    from data.database import get_db_manager
-    from data.db_models import Document, Task, Translation
-    from services.pipeline.admission import is_queued
-    from services.task_manager import temporal_owned_task_types
-
-    owned = temporal_owned_task_types()
-    changed = 0
     now = datetime.utcnow()
-
-    with get_db_manager().session() as db:
-        open_rows = (
-            db.query(Task)
-            .filter(
-                Task.document_id == document_id,
-                Task.status.in_(("PENDING", "RUNNING")),
-                Task.task_type.in_(tuple(owned)),
-            )
-            .all()
-        )
-        if not open_rows:
-            return 0
-        # Queued waiters have no Temporal workflow on purpose — leave them
-        # until dispatch starts one (or the user cancels).
-        open_rows = [t for t in open_rows if not is_queued(t)]
-        if not open_rows:
-            return 0
-        languages = [
-            row[0]
-            for row in db.query(Translation.target_language)
-            .filter(Translation.document_id == document_id)
-            .distinct()
-            .all()
-        ]
-        pending = [
-            (t.id, t.task_type, t.updated_at or t.created_at, t.progress_meta)
-            for t in open_rows
-        ]
+    snapshot = await asyncio.to_thread(_open_task_snapshot, document_id)
+    if snapshot is None:
+        return 0
+    pending, languages = snapshot
 
     verdicts: dict[str, ReconcileAction] = {}
     for task_id, task_type, stamp, progress_meta in pending:
@@ -182,6 +153,56 @@ async def reconcile_document_tasks(document_id: str) -> int:
         age_hours = ((now - stamp).total_seconds() / 3600.0) if stamp else 0.0
         verdicts[task_id] = reconcile_decision(aggregate_status(statuses), row_age_hours=age_hours)
 
+    changed = await asyncio.to_thread(_apply_verdicts, document_id, verdicts, now)
+    if changed:
+        logger.info("Reconciled %d stale task row(s) for %s", changed, document_id)
+    return changed
+
+
+def _open_task_snapshot(document_id: str) -> Optional[tuple[list, list]]:
+    """``(pending, languages)`` for the document's open non-queued rows, or None."""
+    from data.database import get_db_manager
+    from data.db_models import Task, Translation
+    from services.pipeline.admission import is_queued
+    from services.task_manager import temporal_owned_task_types
+
+    owned = temporal_owned_task_types()
+    with get_db_manager().session() as db:
+        open_rows = (
+            db.query(Task)
+            .filter(
+                Task.document_id == document_id,
+                Task.status.in_(("PENDING", "RUNNING")),
+                Task.task_type.in_(tuple(owned)),
+            )
+            .all()
+        )
+        if not open_rows:
+            return None
+        # Queued waiters have no Temporal workflow on purpose — leave them
+        # until dispatch starts one (or the user cancels).
+        open_rows = [t for t in open_rows if not is_queued(t)]
+        if not open_rows:
+            return None
+        languages = [
+            row[0]
+            for row in db.query(Translation.target_language)
+            .filter(Translation.document_id == document_id)
+            .distinct()
+            .all()
+        ]
+        pending = [
+            (t.id, t.task_type, t.updated_at or t.created_at, t.progress_meta)
+            for t in open_rows
+        ]
+    return pending, languages
+
+
+def _apply_verdicts(document_id: str, verdicts: dict[str, ReconcileAction], now: datetime) -> int:
+    from data.database import get_db_manager
+    from data.db_models import Document, Task
+
+    changed = 0
     with get_db_manager().session() as db:
         from services.task_manager import TaskManager
 
@@ -227,8 +248,6 @@ async def reconcile_document_tasks(document_id: str) -> int:
                     doc.updated_at = now
         db.commit()
 
-    if changed:
-        logger.info("Reconciled %d stale task row(s) for %s", changed, document_id)
     return changed
 
 

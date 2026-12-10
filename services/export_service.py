@@ -29,8 +29,10 @@ from utils.storage_keys import (
     document_prefix,
     export_key,
     ocr_export_name,
+    other_version_keys,
     summary_export_key,
     translation_file_key,
+    versioned_export_parts,
 )
 from utils.translation_elements import deserialize_translated_elements
 
@@ -85,6 +87,26 @@ def _resolve_export_page_backgrounds(doc: Document, pages) -> dict:
                 os.remove(local_path)
             except OSError:
                 pass
+
+
+class PageViewUnavailable(Exception):
+    """The output has no page-faithful PDF (Word source, flat text): view the text instead."""
+
+
+def slice_pdf_page(pdf_bytes: bytes, page_number: int) -> Optional[bytes]:
+    """Page ``page_number`` (1-based) of a PDF as its own PDF; None when the PDF is shorter."""
+    import fitz
+
+    src = fitz.open(stream=pdf_bytes, filetype="pdf")
+    out = fitz.open()
+    try:
+        if not 1 <= page_number <= src.page_count:
+            return None
+        out.insert_pdf(src, from_page=page_number - 1, to_page=page_number - 1)
+        return out.tobytes(garbage=3, deflate=True)
+    finally:
+        out.close()
+        src.close()
 
 
 class ExportService:
@@ -590,7 +612,21 @@ class ExportService:
     # ── Cache helpers ─────────────────────────────────────────────────
 
     def put_export(self, key: str, data: bytes, *, content_type: str) -> str:
-        return self.storage.put_bytes(key, data, content_type=content_type)
+        self.storage.put_bytes(key, data, content_type=content_type)
+        self._drop_other_versions(key)
+        return key
+
+    def _drop_other_versions(self, key: str) -> None:
+        """Delete this export's copies from other renderer versions: nothing reads them."""
+        parts = versioned_export_parts(key)
+        if parts is None:
+            return
+        try:
+            for old in other_version_keys(key, self.storage.list_keys(parts[0])):
+                self.storage.delete(old)
+                logger.info("Dropped old-version export %s", old)
+        except Exception:
+            logger.warning("Old-version export cleanup failed for %s", key, exc_info=True)
 
     def schedule_export_put(self, key: str, data: bytes, *, content_type: str) -> None:
         """Cache an export in MinIO after the client already has the bytes."""
@@ -721,6 +757,107 @@ class ExportService:
                     break
             key = self.translation_export_key(doc.id, translation.id, fmt, pdf_mode=used)
         return key, filename, media, data
+
+    # ── One page for the result viewer ────────────────────────────────
+
+    def _slice_cached(self, key: str, page_number: int) -> Optional[bytes]:
+        if not key or not self.storage.exists(key):
+            return None
+        return slice_pdf_page(self.storage.get_bytes(key), page_number)
+
+    def _render_page_pdf(
+        self, doc: Document, page, elements, *, pdf_mode: str, text_kind: str, lang: str = "vi"
+    ) -> bytes:
+        """Render one page with the download's renderer (the export is 1:1 with source pages)."""
+        orig_path, orig_cleanup = self._resolve_original_pdf(doc)
+        try:
+            built = build_pdf_bytes_from_elements(
+                elements,
+                [page],
+                document_id=doc.id,
+                merge_blocks=True,
+                pdf_mode=pdf_mode,
+                text_kind=text_kind,
+                original_pdf_path=orig_path,
+                page_backgrounds=_resolve_export_page_backgrounds(doc, [page]),
+                lang=lang,
+            )
+        finally:
+            if orig_cleanup and orig_path and os.path.isfile(orig_path):
+                os.remove(orig_path)
+        return built[0] if isinstance(built, tuple) else built
+
+    def ocr_page_pdf(self, db: Session, doc: Document, page_number: int) -> bytes:
+        """Page ``page_number`` of the default OCR PDF download (facsimile), as a 1-page PDF."""
+        from utils.export_paths import resolve_ocr_pdf_mode, spatial_export_plan
+
+        if is_native_word_document(doc.format):
+            raise PageViewUnavailable("Word document: no page view, show the text")
+        repo = DocumentRepository(db)
+        dt = repo.get_digitized_text(doc.id)
+        if not dt:
+            raise FileNotFoundError("No extracted text found")
+        page = repo.get_page(doc.id, page_number)
+        if page is None:
+            raise FileNotFoundError(f"Page {page_number} not found")
+        use_spatial, _ = spatial_export_plan(
+            repo, doc.id, mode="auto", text_overridden=bool(getattr(dt, "text_overridden", False))
+        )
+        if not use_spatial:
+            raise PageViewUnavailable("The OCR download is a text PDF without page layout")
+
+        pdf_mode = resolve_ocr_pdf_mode("auto", has_spatial=True)
+        key = self.ocr_export_key(
+            doc.id, content_type="ocr", mode="layout", fmt="pdf", pdf_mode=pdf_mode
+        )
+        sliced = self._slice_cached(key, page_number)
+        if sliced is not None:
+            return sliced
+        elements = sorted(page.layout_elements or [], key=lambda e: e.sequence_order or 0)
+        return self._render_page_pdf(doc, page, elements, pdf_mode=pdf_mode, text_kind="ocr")
+
+    def translation_page_pdf(
+        self, db: Session, doc: Document, translation: Translation, page_number: int
+    ) -> bytes:
+        """Page ``page_number`` of the translation PDF download (layout), as a 1-page PDF."""
+        from utils.export_paths import resolve_translation_pdf_mode, translation_spatial_plan
+
+        if translation.status != "COMPLETED":
+            raise FileNotFoundError("Translation is not yet complete")
+        mode = translation.translation_mode
+        if mode == "pdf_overlay":
+            sliced = self._slice_cached(translation.translated_file_path, page_number)
+            if sliced is None:
+                raise FileNotFoundError(f"Page {page_number} not found")
+            return sliced
+
+        elements = []
+        if mode in ("element_based", "block_based"):
+            elements = deserialize_translated_elements(translation.translated_elements)
+        repo = DocumentRepository(db)
+        use_spatial, _ = translation_spatial_plan(
+            repo, doc.id, element_count=len(elements), source="auto"
+        )
+        if not use_spatial:
+            raise PageViewUnavailable("This translation has no page layout, show the text")
+        page = repo.get_page(doc.id, page_number)
+        if page is None:
+            raise FileNotFoundError(f"Page {page_number} not found")
+
+        pdf_mode = resolve_translation_pdf_mode("auto", has_spatial=True)
+        key = self.translation_export_key(doc.id, translation.id, "pdf", pdf_mode=pdf_mode)
+        sliced = self._slice_cached(key, page_number)
+        if sliced is not None:
+            return sliced
+        on_page = [e for e in elements if (e.get("page_number") or 1) == page_number]
+        return self._render_page_pdf(
+            doc,
+            page,
+            on_page,
+            pdf_mode=pdf_mode,
+            text_kind="translation",
+            lang=translation.target_language or "vi",
+        )
 
     def get_or_build_digest_export(
         self, db: Session, document_id: str, fmt: str = "docx"
@@ -887,9 +1024,14 @@ class ExportService:
                         exc,
                     )
 
+        dt = DocumentRepository(db).get_digitized_text(document_id)
+        text_overridden = bool(dt and getattr(dt, "text_overridden", False))
         for content_type in ("ocr", "normalized"):
             await _one(content_type, "auto", "docx")
-            await _one(content_type, "auto", "pdf", pdf_mode="facsimile")
+            # Without an uploaded correction the normalized PDF is rarely asked
+            # for; a download builds it on demand under the same key.
+            if content_type == "ocr" or text_overridden:
+                await _one(content_type, "auto", "pdf", pdf_mode="facsimile")
 
     async def cache_translation_exports(
         self,

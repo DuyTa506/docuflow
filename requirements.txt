@@ -20,6 +20,7 @@ onnx>=1.15.0            # ONNX model metadata
 numpy>=1.24.0           # Layout grid for pdf overlay
 opencv-python-headless>=4.8.0  # DocLayout image preprocessing
 tenacity>=8.2.0         # Retry for overlay translation chunks
+nltk>=3.8               # Russian Snowball stems for terminology matching
 babeldoc>=0.1.0         # DocLayout ONNX weights + CJK fonts (optional at runtime)
 Pillow>=13.0.0          # Image processing
 python-docx>=1.1.0      # DOCX file support

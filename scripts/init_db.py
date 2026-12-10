@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from config.settings import settings
-from data.database import DatabaseManager
+from data.database import DatabaseManager, masked_database_url
 
 
 def main():
@@ -22,7 +22,7 @@ def main():
         "--database-url",
         type=str,
         default=None,
-        help=f"Database URL (default: {settings.database_url})",
+        help=f"Database URL (default: {masked_database_url(settings.database_url)})",
     )
     parser.add_argument(
         "--drop-existing",
@@ -38,7 +38,7 @@ def main():
     print("=" * 60)
     print("DocuFlow Database Initialization")
     print("=" * 60)
-    print(f"Database URL: {db_manager.database_url}")
+    print(f"Database URL: {masked_database_url(db_manager.database_url)}")
     print()
 
     # Drop tables if requested

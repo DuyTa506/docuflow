@@ -1,8 +1,10 @@
 """The digest's "Thông tin quản trị CSDL" block.
 
 Free-text fields a librarian fills in — who wrote the digest, who approved it,
-when it entered the catalogue, and the codes of the page footnote. Nothing derives them, so they are
-stored per document and rendered as-is.
+when it entered the catalogue, and the codes of the page footnote. They are
+stored per document and rendered as-is, except that once the document is
+approved an empty summariser / reviewer / entry-date field takes the value the
+approval implies (services.document_review_service.approval_admin_values).
 """
 
 from __future__ import annotations
@@ -41,3 +43,12 @@ def normalize_digest_admin(data) -> dict:
             raise ValueError(f"Trường '{key}' phải là chuỗi")
         cleaned[key] = value.strip()
     return cleaned
+
+
+def with_approval_values(manual: dict, approval: dict) -> dict:
+    """The block as rendered: a typed value wins; an empty field takes the approval's.
+
+    `approval` is empty while the document is a draft, so a draft shows only what
+    was typed — exactly as before approval existed.
+    """
+    return {k: manual.get(k) or approval.get(k, "") for k in DIGEST_ADMIN_KEYS}

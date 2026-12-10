@@ -17,6 +17,13 @@ from docx.shared import Cm, Inches, Pt
 from docx.text.paragraph import Paragraph
 
 from core.constants import OCR_EQUATION_LABELS
+from utils.math_omml import (
+    BARE_SCRIPT_RE,
+    INLINE_DOLLAR_PATTERN,
+    bare_tex_to_unicode,
+    inline_math_to_plain,
+    unescape_literal_newlines,
+)
 from utils.ocr_markdown import normalize_ocr_markdown, split_pages
 from utils.table_grid import HtmlTableParser as _HtmlTableParser
 from utils.table_grid import build_table_grid as _build_table_grid
@@ -178,7 +185,7 @@ def _render_element(
         # (set once in _apply_document_defaults) rather than the source
         # element's bbox position -- a standard document shouldn't visually
         # clone the original PDF/scan's geometry.
-        doc.add_heading(_strip_inline_markdown(text), level=level)
+        doc.add_heading(inline_math_to_plain(_strip_inline_markdown(text)), level=level)
         return
 
     if label.lower() == "table" or "<table" in text.lower():
@@ -284,7 +291,9 @@ def _render_text_lines(doc: DocxDocument, text: str) -> None:
         heading = _HEADING_RE.match(stripped)
         if heading:
             level = min(len(heading.group(1)), 9)
-            doc.add_heading(_strip_inline_markdown(heading.group(2)), level=level)
+            doc.add_heading(
+                inline_math_to_plain(_strip_inline_markdown(heading.group(2))), level=level
+            )
             i += 1
             continue
 
@@ -409,9 +418,7 @@ def _set_grid_cell(cell, text: str, header: bool) -> None:
     cell.text = ""
     paragraph = cell.paragraphs[0]
     normalized = (
-        _strip_html_inline(text or "")
-        .replace("\\r\\n", "\n")
-        .replace("\\n", "\n")
+        unescape_literal_newlines(_strip_html_inline(text or ""))
         .replace("\r\n", "\n")
         .replace("\r", "\n")
     )
@@ -427,7 +434,10 @@ def _set_grid_cell(cell, text: str, header: bool) -> None:
             run.bold = True
 
 
-_MATH_SPLIT_RE = re.compile(r"(\$\$.+?\$\$|(?<!\$)\$(?!\$).+?(?<!\$)\$(?!\$))", re.DOTALL)
+# `$$..$$`, `\[..\]`, `\(..\)` (how OCR writes math) and pandoc-rule `$..$`.
+_MATH_SPLIT_RE = re.compile(
+    r"(\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)|" + INLINE_DOLLAR_PATTERN + ")", re.DOTALL
+)
 
 
 def _add_inline_runs(paragraph: Paragraph, text: str, *, strip_html: bool = True) -> None:
@@ -438,14 +448,25 @@ def _add_inline_runs(paragraph: Paragraph, text: str, *, strip_html: bool = True
     may be *about* a tag — DOC_066 chapter 45 summarises counting ``<a>`` tags,
     and stripping it leaves "đếm các thẻ  trong văn bản thô".
     """
-    from utils.math_omml import looks_like_math
+    from utils.math_omml import looks_like_inline_math, looks_like_math
 
     text = _strip_html_inline(text) if strip_html else text.strip()
     if not text:
         return
 
-    for part in _MATH_SPLIT_RE.split(text):
+    # The pattern's own group would also be returned by split(); keep only whole matches.
+    pos = 0
+    parts = []
+    for m in _MATH_SPLIT_RE.finditer(text):
+        parts += [text[pos : m.start()], m.group(0)]
+        pos = m.end()
+    parts.append(text[pos:])
+    for part in parts:
         if not part:
+            continue
+        if part[:2] in ("\\(", "\\[") and len(part) > 4:
+            if part[2:-2].strip():
+                _add_math_run(paragraph, part[2:-2], display=False)
             continue
         if part.startswith("$$") and part.endswith("$$") and len(part) > 4:
             inner = part[2:-2]
@@ -454,10 +475,21 @@ def _add_inline_runs(paragraph: Paragraph, text: str, *, strip_html: bool = True
                 continue
         elif part.startswith("$") and part.endswith("$") and len(part) > 2:
             inner = part[1:-1]
-            if looks_like_math(inner):
+            if looks_like_inline_math(inner):
                 _add_math_run(paragraph, inner, display=False)
                 continue
-        _add_markdown_runs(paragraph, part)
+        _add_prose_runs(paragraph, part)
+
+
+def _add_prose_runs(paragraph: Paragraph, text: str) -> None:
+    """Markdown runs, with any undelimited TeX script token (`t_{gd}`) set as math."""
+    text = bare_tex_to_unicode(text)
+    pos = 0
+    for m in BARE_SCRIPT_RE.finditer(text):
+        _add_markdown_runs(paragraph, text[pos : m.start()])
+        _add_math_run(paragraph, m.group(0), display=False)
+        pos = m.end()
+    _add_markdown_runs(paragraph, text[pos:])
 
 
 def _add_markdown_runs(paragraph: Paragraph, text: str) -> None:
@@ -543,9 +575,9 @@ def _add_math_text_run(paragraph: Paragraph, text: str, *, script: str = "") -> 
 
 def _add_latex_text_fallback(paragraph: Paragraph, latex: str) -> None:
     """Render simple LaTeX as Word runs: ``^{..}`` -> superscript, ``_{..}`` -> subscript."""
-    from utils.math_omml import replace_latex_commands
+    from utils.math_omml import latex_symbols_to_unicode, latex_to_plain
 
-    s = replace_latex_commands(latex)
+    s = latex_symbols_to_unicode(latex)
     buf = ""
     i = 0
 
@@ -561,11 +593,16 @@ def _add_latex_text_fallback(paragraph: Paragraph, latex: str) -> None:
             _flush()
             i += 1
             if s[i] == "{":
-                j = s.find("}", i)
-                if j == -1:
-                    content, i = s[i + 1 :], len(s)
-                else:
-                    content, i = s[i + 1 : j], j + 1
+                # The matching brace: `I_{D_{1},avg}` subscripts all of "D₁,avg".
+                depth, j = 0, i
+                while j < len(s):
+                    depth += {"{": 1, "}": -1}.get(s[j], 0)
+                    if depth == 0:
+                        break
+                    j += 1
+                content, i = s[i + 1 : j], j + 1
+                if any(c in content for c in "_^{"):
+                    content = latex_to_plain(content)
             else:
                 content, i = s[i], i + 1
             _add_math_text_run(paragraph, content, script=ch)

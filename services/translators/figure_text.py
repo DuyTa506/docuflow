@@ -17,6 +17,7 @@ import os
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 from typing import Awaitable, Callable, List, Optional, Sequence, Tuple
 
@@ -97,6 +98,9 @@ def group_stacked(labels: Sequence[FigureLabel]) -> List[FigureLabel]:
         else:
             groups.append([lb])
     out = []
+    # More than three stacked lines are a list or a paragraph, not one label:
+    # joined and redrawn centred, its lines would run across the bullets.
+    groups = [g for group in groups for g in ([group] if len(group) <= 3 else [[x] for x in group])]
     for group in groups:
         boxes = [g.box for g in group]
         out.append(
@@ -114,6 +118,7 @@ def group_stacked(labels: Sequence[FigureLabel]) -> List[FigureLabel]:
     return out
 
 
+@lru_cache(maxsize=64)
 def _font(size: int):
     for path in _SANS_FONTS:
         if os.path.isfile(path):
@@ -133,58 +138,210 @@ def _wrap(text: str, font, width: float) -> List[str]:
     return lines
 
 
-def _draw_label(img: Image.Image, box: Box, text: str, n_lines: int = 1) -> None:
+# A pixel this far (any channel) from its neighbourhood's median is drawing or text.
+_INK_DELTA = 60
+# The erase box grows by up to this × a line height to catch glyph ends the OCR box missed.
+_GROW = 1.0
+# A translation smaller than this × the source lettering is unreadable: keep the source.
+_MIN_SCALE = 0.6
+_MIN_PX = 9
+# Wrap widths tried, × the label's length: wider lines may run into blank paper.
+_SPREADS = (1.15, 1.6, 2.2)
+# Share of a placement that may touch drawing pixels (anti-aliasing, JPEG noise).
+_TOUCH = 0.002
+
+
+def _ink_map(arr):
+    """Lines, curves and lettering: pixels far from their neighbourhood's median."""
+    import cv2
     import numpy as np
 
-    arr = np.asarray(img)
+    background = cv2.medianBlur(arr, 21)
+    return np.abs(arr.astype(int) - background.astype(int)).max(axis=2) > _INK_DELTA
+
+
+def _paper(arr, box: Box):
+    """The colour around a label: the median of a ring just outside its box."""
+    import numpy as np
+
+    h, w = arr.shape[:2]
     x0, y0, x1, y1 = box
-    ink_area = arr[y0:y1, x0:x1].reshape(-1, 3)
-    if not len(ink_area):
-        return
-    ink = tuple(int(v) for v in ink_area[ink_area.sum(axis=1).argmin()])
-    pad = 2
-    ox0, oy0 = max(0, x0 - pad - 2), max(0, y0 - pad - 2)
-    ox1, oy1 = min(img.width, x1 + pad + 2), min(img.height, y1 + pad + 2)
+    ox0, oy0, ox1, oy1 = max(0, x0 - 4), max(0, y0 - 4), min(w, x1 + 4), min(h, y1 + 4)
     ring = np.concatenate(
         [arr[oy0, ox0:ox1], arr[oy1 - 1, ox0:ox1], arr[oy0:oy1, ox0], arr[oy0:oy1, ox1 - 1]]
     )
-    paper = tuple(int(v) for v in np.median(ring, axis=0))
-    ImageDraw.Draw(img).rectangle((x0 - pad, y0 - pad, x1 + pad, y1 + pad), fill=paper)
+    return np.median(ring, axis=0)
 
+
+def _lettering(arr, box: Box, line_h: int):
+    """Pixels off the label's paper colour, near its box: dense lettering a median
+    filter would take for background."""
+    import numpy as np
+
+    h, w = arr.shape[:2]
+    x0, y0, x1, y1 = box
+    m = 2 * line_h
+    region = (max(0, x0 - m), max(0, y0 - m), min(w, x1 + m), min(h, y1 + m))
+    rx0, ry0, rx1, ry1 = region
+    out = np.zeros((h, w), dtype=bool)
+    out[ry0:ry1, rx0:rx1] = (
+        np.abs(arr[ry0:ry1, rx0:rx1].astype(int) - _paper(arr, box)).max(axis=2) > _INK_DELTA
+    )
+    return out
+
+
+def _glyphs(lettering, box: Box, line_h: int):
+    """The label's glyphs: lettering inside its box plus every stroke crossing the box
+    edge (the OCR box often cuts the tops or the last letter). Strokes wholly outside
+    or mostly outside (the next symbol, the letter a subscript hangs on) and lines
+    running across the neighbourhood (an axis) are not the label. Returns the box grown over the glyphs and their mask.
+    """
+    import cv2
+    import numpy as np
+
+    h, w = lettering.shape
+    x0, y0, x1, y1 = box
+    m = max(2, int(line_h * _GROW))
+    rx0, ry0, rx1, ry1 = max(0, x0 - m), max(0, y0 - m), min(w, x1 + m), min(h, y1 + m)
+    n, comp, stats, _ = cv2.connectedComponentsWithStats(
+        lettering[ry0:ry1, rx0:rx1].astype(np.uint8), connectivity=8
+    )
+    mask = np.zeros((h, w), dtype=bool)
+    mask[y0:y1, x0:x1] = lettering[y0:y1, x0:x1]
+    gx0, gy0, gx1, gy1 = box
+    inside = comp[y0 - ry0 : y1 - ry0, x0 - rx0 : x1 - rx0]
+    counts = np.bincount(inside.ravel(), minlength=n)
+    for i in np.nonzero(counts)[0].tolist():
+        cx, cy, cw, ch = (int(v) for v in stats[i][:4])
+        if i == 0 or cw >= rx1 - rx0 or ch >= ry1 - ry0:  # runs across: drawing, not a glyph
+            continue
+        if counts[i] < 0.25 * stats[i][4]:  # mostly outside: the symbol a subscript hangs on
+            continue
+        mask[ry0:ry1, rx0:rx1] |= comp == i
+        gx0, gy0 = min(gx0, rx0 + cx), min(gy0, ry0 + cy)
+        gx1, gy1 = max(gx1, rx0 + cx + cw), max(gy1, ry0 + cy + ch)
+    return (gx0, gy0, gx1, gy1), mask
+
+
+@dataclass
+class _Placed:
+    box: Box  # the grown source box, erased
+    xy: Tuple[int, int]
+    lines: List[str]
+    size: int
+    rotated: bool
+    ink: Tuple[int, int, int]
+
+
+def _tile_size(lines: List[str], size: int) -> Tuple[int, int]:
+    font = _font(size)
+    return (
+        int(max(font.getlength(line) for line in lines)) + 4,
+        int(size * 1.2) * len(lines) + int(size * 0.3) + 2,
+    )
+
+
+def _place(occupied, box: Box, text: str, n_lines: int) -> Optional[Tuple]:
+    """The largest readable size, wrap and position at which the translation stays
+    inside the crop and off every drawing pixel outside its own box."""
+    h, w = occupied.shape
+    x0, y0, x1, y1 = box
     rotated = n_lines == 1 and (y1 - y0) > 1.8 * (x1 - x0)  # a y-axis title, bottom-up
     along, across = (y1 - y0, x1 - x0) if rotated else (x1 - x0, y1 - y0)
-    # The largest size whose wrapped lines fit the box (a little overflow allowed).
-    size = max(8, int(across / n_lines * 0.8))
-    while True:
-        font = _font(size)
-        lines = _wrap(text, font, along * 1.15)
-        fits = len(lines) * size * 1.2 <= across * 1.15 and all(
-            font.getlength(line) <= along * 1.25 for line in lines
-        )
-        if fits or size <= 8:
-            break
-        size -= 1
-    step = int(size * 1.2)
-    width = int(max(font.getlength(line) for line in lines)) + 4
-    tile = Image.new("RGBA", (width, step * len(lines) + int(size * 0.3) + 2), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(tile)
-    for i, line in enumerate(lines):
-        x = (width - font.getlength(line)) / 2
-        draw.text((x, i * step), line, font=font, fill=ink + (255,))
-    if rotated:
-        tile = tile.rotate(90, expand=True)
+    start = max(8, int(across / n_lines * 0.8))
+    floor = max(min(start, _MIN_PX), int(start * _MIN_SCALE))
     cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
-    img.paste(tile, (cx - tile.width // 2, cy - tile.height // 2), tile)
+    for size in range(start, floor - 1, -1):
+        for spread in _SPREADS:
+            lines = _wrap(text, _font(size), along * spread)
+            tw, th = _tile_size(lines, size)
+            if rotated:
+                tw, th = th, tw
+                spots = [(cx - tw // 2, cy - th // 2), (cx - tw // 2, y1 - th), (cx - tw // 2, y0)]
+            else:
+                spots = [
+                    (cx - tw // 2, cy - th // 2),
+                    (x0 - 2, cy - th // 2),
+                    (x1 - tw + 2, cy - th // 2),
+                    (cx - tw // 2, y0 - 2),
+                ]
+            for tx, ty in spots:
+                if tx < 1 or ty < 1 or tx + tw > w - 1 or ty + th > h - 1:
+                    continue
+                hit = occupied[ty : ty + th, tx : tx + tw].copy()
+                hit[max(0, y0 - ty) : max(0, y1 - ty), max(0, x0 - tx) : max(0, x1 - tx)] = False
+                if hit.sum() <= max(2, _TOUCH * tw * th):
+                    return (tx, ty), lines, size, rotated, (tw, th)
+    return None
+
+
+def _draw_tile(img: Image.Image, placed: _Placed) -> None:
+    font = _font(placed.size)
+    step = int(placed.size * 1.2)
+    width, height = _tile_size(placed.lines, placed.size)
+    tile = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(tile)
+    for i, line in enumerate(placed.lines):
+        x = (width - font.getlength(line)) / 2
+        draw.text((x, i * step), line, font=font, fill=placed.ink + (255,))
+    if placed.rotated:
+        tile = tile.rotate(90, expand=True)
+    img.paste(tile, placed.xy, tile)
+
+
+def draw_translated_labels(
+    image_bytes: bytes, items: Sequence[Tuple[FigureLabel, str]]
+) -> Tuple[bytes, List[Tuple[FigureLabel, str]]]:
+    """The crop with each label that has room for its translation redrawn, and those
+    labels. The source glyphs are inpainted stroke by stroke, so a coloured fill or a
+    line through the label survives; a translation that would cover the drawing,
+    another label or the crop edge at a readable size leaves its source label as is."""
+    import cv2
+    import numpy as np
+
+    img = Image.open(BytesIO(image_bytes)).convert("RGB")
+    arr = np.asarray(img).copy()
+    ink = _ink_map(arr)
+    grown, letters = [], []
+    for label, _ in items:
+        x0, y0, x1, y1 = label.box
+        line_h = max(1, min(x1 - x0, y1 - y0) // max(1, label.lines))
+        lettering = _lettering(arr, label.box, line_h)
+        box, glyphs = _glyphs(lettering, label.box, line_h)
+        grown.append(box)
+        letters.append(glyphs)
+        ink |= lettering
+    occupied = ink.copy()
+    placed: List[_Placed] = []
+    drawn: List[Tuple[FigureLabel, str]] = []
+    for (label, text), box, lettering in zip(items, grown, letters):
+        found = _place(occupied, box, text, label.lines)
+        if not found:
+            continue
+        xy, lines, size, rotated, (tw, th) = found
+        x0, y0, x1, y1 = label.box
+        area = arr[y0:y1, x0:x1].reshape(-1, 3)
+        colour = tuple(int(v) for v in area[area.sum(axis=1).argmin()]) if len(area) else (0, 0, 0)
+        placed.append((_Placed(box, xy, lines, size, rotated, colour), lettering))
+        drawn.append((label, text))
+        occupied[xy[1] : xy[1] + th, xy[0] : xy[0] + tw] = True
+    if not placed:
+        return image_bytes, []
+    mask = np.zeros(ink.shape, dtype=bool)
+    for _, glyphs in placed:
+        mask |= glyphs
+    mask = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((3, 3), np.uint8), iterations=1)
+    out = Image.fromarray(cv2.inpaint(arr, mask, 3, cv2.INPAINT_TELEA))
+    for p, _ in placed:
+        _draw_tile(out, p)
+    buf = BytesIO()
+    out.save(buf, format="JPEG", quality=95)
+    return buf.getvalue(), drawn
 
 
 def render_translated_figure(image_bytes: bytes, items: Sequence[Tuple[FigureLabel, str]]) -> bytes:
-    """The crop with each label's original text painted over and its translation drawn."""
-    img = Image.open(BytesIO(image_bytes)).convert("RGB")
-    for label, text in items:
-        _draw_label(img, label.box, text, label.lines)
-    buf = BytesIO()
-    img.save(buf, format="JPEG", quality=95)
-    return buf.getvalue()
+    """The crop with each label's translation drawn where it has room."""
+    return draw_translated_labels(image_bytes, items)[0]
 
 
 def translated_crop_key(key: str, lang: str) -> str:
@@ -207,6 +364,8 @@ def _clean_translation(source: str, translated: str) -> Optional[str]:
     """
     src, out = " ".join(source.split()), " ".join((translated or "").split())
     if not out or _bare(src) == _bare(out):
+        return None
+    if len(out) > 3 * len(src) + 30:  # a runaway repetition, not a label
         return None
     if out.casefold().startswith(src.casefold()) and out[len(src) :].lstrip().startswith("("):
         return None
@@ -283,10 +442,11 @@ class FigureTextTranslator:
             ]
             if not pairs:
                 return payload
+            image, pairs = draw_translated_labels(data, pairs)
+            if not pairs:
+                return payload
             new_key = translated_crop_key(key, self.target_lang)
-            self.storage.put_bytes(
-                new_key, render_translated_figure(data, pairs), content_type="image/jpeg"
-            )
+            self.storage.put_bytes(new_key, image, content_type="image/jpeg")
         except Exception:
             # Figure text is a bonus: the figure stays as it was.
             logger.warning("Figure text translation skipped for %s", key, exc_info=True)
@@ -305,8 +465,8 @@ def build_figure_text_translator(translator) -> Optional[FigureTextTranslator]:
     from openai import AsyncOpenAI
 
     from config.settings import settings
-    from serving.logic import _ocr_image_once
     from services.object_storage import get_object_storage
+    from serving.logic import _ocr_image_once
 
     if not settings.figure_text_translation:
         return None
@@ -322,7 +482,7 @@ def build_figure_text_translator(translator) -> Optional[FigureTextTranslator]:
 
     return FigureTextTranslator(
         ocr=ocr,
-        translate_cells=translator.translate_cells,
+        translate_cells=translator.translate_labels,
         storage=get_object_storage(),
         target_lang=translator.target_lang,
     )

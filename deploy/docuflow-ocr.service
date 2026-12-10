@@ -22,6 +22,9 @@ TimeoutStartSec=900
 # finds the GPU still full.
 KillMode=control-group
 TimeoutStopSec=60
+# A misbehaving vLLM once logged millions of NCCL warnings and filled the journal.
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=1000
 
 [Install]
 WantedBy=multi-user.target

@@ -27,6 +27,8 @@ TimeoutStartSec=900
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=120
+# A deliberate stop ends start.sh with SIGTERM (143): a clean stop, not a failure.
+SuccessExitStatus=143
 
 [Install]
 WantedBy=multi-user.target

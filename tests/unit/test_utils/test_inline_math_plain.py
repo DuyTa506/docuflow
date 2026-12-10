@@ -66,3 +66,42 @@ def test_a_partial_written_against_an_upright_letter():
 
     raw = r"\( \mathrm{S}(\mathrm{x})\frac{\partial\mathrm{S}}{\partial\mathrm{x}}\mathrm{g}(\mathrm{x}) \)"
     assert inline_math_to_plain(raw) == "S(x)∂S/∂xg(x)"
+
+
+def test_varsigma_reads_as_a_symbol_not_its_name():
+    r"""Applications of Power Electronics p.120: the translation kept
+    ``$\varsigma_2 / \varsigma_1 > 0$`` but the PDF printed "varsigma₂ / varsigma₁ > 0"."""
+    src = r"Tiêu chí $\varsigma_2 / \varsigma_1 > 0$ đảm bảo tính ổn định."
+    assert inline_math_to_plain(src) == "Tiêu chí ς₂ / ς₁ > 0 đảm bảo tính ổn định."
+
+
+@pytest.mark.parametrize(
+    "src, expected",
+    [
+        (r"$\forall t \geq 0$", "∀ t ≥ 0"),
+        (r"$a \div b$", "a ÷ b"),
+        (r"$\ell_1$", "ℓ₁"),
+        (r"$x \simeq y$", "x ≃ y"),
+        (r"$x \equiv y$", "x ≡ y"),
+        (r"$a \wedge b \vee \neg c$", "a ∧ b ∨ ¬ c"),
+        (r"$\iota + \upsilon + \varpi + \varrho$", "ι + υ + ϖ + ϱ"),
+        (r"$\varDelta V$", "Δ V"),
+        (r"$\lvert x \rvert$", "| x |"),
+        (r"$\exists x$", "∃ x"),
+        # Nikiforidis thesis p.40: "từ trường vecB", "I(t)upmu₀/4π".
+        (r"$\vec{B}$", "B\u20d7"),
+        (r"$\upmu_0$", "µ₀"),
+        (r"$\overline{x}$", "x\u0305"),
+        (r"$\overrightarrow{F}$", "F\u20d7"),
+        (r"$\underline{u}$", "u\u0332"),
+        (r"$\boldsymbol{v}$", "v"),
+    ],
+)
+def test_symbol_commands_read_as_symbols(src, expected):
+    assert inline_math_to_plain(src) == expected
+
+
+def test_greek_names_written_as_words_are_left_alone():
+    """Only a TeX command becomes a symbol: "điều chế delta", "alpha" in prose stay words."""
+    src = "điều chế delta và bản alpha, kết nối Delta"
+    assert inline_math_to_plain(src) == src

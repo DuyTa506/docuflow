@@ -5,7 +5,7 @@ Document repository — all DB queries for Document, Page, LayoutElement, Digiti
 from typing import List, Optional
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, defer, joinedload
 
 from core.constants import SCAN_LIKE_PAGE_TYPES
 from data.db_models import (
@@ -25,6 +25,15 @@ from data.db_models import (
     TreeNode,
 )
 
+# Digest-side JSON a document listing never shows (termbase alone reaches 40 KB).
+_LIST_DEFERRED = (
+    defer(Document.termbase),
+    defer(Document.domain_profile),
+    defer(Document.quality_report),
+    defer(Document.usage_scope),
+    defer(Document.digest_admin),
+)
+
 
 class DocumentRepository:
     """CRUD + query methods for Document aggregate. No business logic."""
@@ -38,8 +47,10 @@ class DocumentRepository:
         """Return document by ID or None."""
         return self.db.query(Document).filter(Document.id == document_id).first()
 
-    def _query(self, review_status: Optional[str], sync_status: Optional[str]):
+    def _query(self, review_status: Optional[str], sync_status: Optional[str], where=None):
         q = self.db.query(Document)
+        if where is not None:
+            q = q.filter(where)
         if review_status:
             q = q.filter(Document.review_status == review_status)
         if sync_status:
@@ -52,10 +63,12 @@ class DocumentRepository:
         offset: int = 0,
         review_status: Optional[str] = None,
         sync_status: Optional[str] = None,
+        where=None,
     ) -> List[Document]:
-        """Paginated list of ALL documents, newest first (admin use)."""
+        """Paginated list of documents, newest first; ``where`` narrows it (default: ALL)."""
         return (
-            self._query(review_status, sync_status)
+            self._query(review_status, sync_status, where)
+            .options(*_LIST_DEFERRED)
             .order_by(Document.created_at.desc())
             .limit(limit)
             .offset(offset)
@@ -63,10 +76,13 @@ class DocumentRepository:
         )
 
     def count(
-        self, review_status: Optional[str] = None, sync_status: Optional[str] = None
+        self,
+        review_status: Optional[str] = None,
+        sync_status: Optional[str] = None,
+        where=None,
     ) -> int:
-        """Total count of ALL documents (admin use)."""
-        return self._query(review_status, sync_status).count()
+        """Total count of documents; ``where`` narrows it (default: ALL)."""
+        return self._query(review_status, sync_status, where).count()
 
     def list_for_user(
         self,
@@ -79,6 +95,7 @@ class DocumentRepository:
         """Paginated list of documents belonging to a specific user, newest first."""
         return (
             self._query(review_status, sync_status)
+            .options(*_LIST_DEFERRED)
             .filter(Document.user_id == user_id)
             .order_by(Document.created_at.desc())
             .limit(limit)
@@ -156,18 +173,30 @@ class DocumentRepository:
 
     # ── Pages ───────────────────────────────────────────────────────
 
-    def get_pages(self, document_id: str, limit: Optional[int] = None) -> List[Page]:
+    def get_pages(
+        self, document_id: str, limit: Optional[int] = None, offset: int = 0
+    ) -> List[Page]:
         """Return pages for a document ordered by page number.
 
-        Pass `limit` to fetch only the first N pages (preview mode) instead of
-        loading the whole document.
+        Pass `limit` (and `offset` to skip the first pages) to fetch only a
+        window of pages (preview mode) instead of loading the whole document.
         """
         query = (
             self.db.query(Page).filter(Page.document_id == document_id).order_by(Page.page_number)
         )
+        if offset:
+            query = query.offset(offset)
         if limit:
             query = query.limit(limit)
         return query.all()
+
+    def get_page(self, document_id: str, page_number: int) -> Optional[Page]:
+        """One page by its number, without loading the rest of the document."""
+        return (
+            self.db.query(Page)
+            .filter(Page.document_id == document_id, Page.page_number == page_number)
+            .first()
+        )
 
     def count_pages(self, document_id: str) -> int:
         """Cheap page count for export routing."""

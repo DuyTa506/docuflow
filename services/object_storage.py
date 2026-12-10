@@ -77,13 +77,15 @@ class ObjectStorage:
             return self._client.stat_object(self.bucket, key)
 
     def _open(self, key: str, **kwargs):
-        """get_object, with the same restore-on-miss as ``_stat``."""
+        """get_object, with the same restore-on-miss as ``_stat``; notes the read."""
         try:
-            return self._client.get_object(self.bucket, key, **kwargs)
+            response = self._client.get_object(self.bucket, key, **kwargs)
         except S3Error:
             if not _restore_archived(self, key):
                 raise
-            return self._client.get_object(self.bucket, key, **kwargs)
+            response = self._client.get_object(self.bucket, key, **kwargs)
+        _note_read(self, key)
+        return response
 
     def exists(self, key: str) -> bool:
         if not key:
@@ -198,6 +200,13 @@ def _restore_archived(storage: ObjectStorage, key: str) -> bool:
     from services import cache_archive
 
     return cache_archive.restore_for_key(storage, key)
+
+
+def _note_read(storage: ObjectStorage, key: str) -> None:
+    """A read keeps the document out of the HDD archive (services/cache_archive.py)."""
+    from services import cache_archive
+
+    cache_archive.note_read(storage, key)
 
 
 @lru_cache

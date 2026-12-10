@@ -82,28 +82,27 @@ services:
         condition: service_started
       temporal:
         condition: service_started
-    ports:
-      - "${API_PORT:-8022}:8022"
     env_file:
       - path: .env
         required: false
+    # Host network: vLLM (:8000) and llama.cpp (:5011) listen on 127.0.0.1 only,
+    # which a bridged container cannot reach. Every dependency is dialled on loopback.
+    network_mode: host
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@postgres:5432/${POSTGRES_DB:-docuflow}
-      MINIO_ENDPOINT: minio:9000
-      TEMPORAL_HOST: temporal:7233
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@127.0.0.1:5433/${POSTGRES_DB:-docuflow}
+      MINIO_ENDPOINT: 127.0.0.1:9000
+      TEMPORAL_HOST: 127.0.0.1:7233
       UPLOAD_DIR: /app/uploads
-      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://host.docker.internal:8000/v1}
-      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://host.docker.internal:5011/v1}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://127.0.0.1:8000/v1}
+      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://127.0.0.1:5011/v1}
     volumes:
       - ./uploads:/app/uploads
     command: >
       sh -c "python scripts/ensure_minio_bucket.py &&
              python scripts/init_db.py &&
-             uvicorn serving.workflow_api:app --host 0.0.0.0 --port 8022"
+             uvicorn serving.workflow_api:app --host 0.0.0.0 --port ${API_PORT:-8022}"
     healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8022/health/live"]
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:${API_PORT:-8022}/health/live"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -122,15 +121,16 @@ services:
     env_file:
       - path: .env
         required: false
+    # Host network: vLLM (:8000) and llama.cpp (:5011) listen on 127.0.0.1 only,
+    # which a bridged container cannot reach. Every dependency is dialled on loopback.
+    network_mode: host
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@postgres:5432/${POSTGRES_DB:-docuflow}
-      MINIO_ENDPOINT: minio:9000
-      TEMPORAL_HOST: temporal:7233
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@127.0.0.1:5433/${POSTGRES_DB:-docuflow}
+      MINIO_ENDPOINT: 127.0.0.1:9000
+      TEMPORAL_HOST: 127.0.0.1:7233
       UPLOAD_DIR: /app/uploads
-      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://host.docker.internal:8000/v1}
-      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://host.docker.internal:5011/v1}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://127.0.0.1:8000/v1}
+      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://127.0.0.1:5011/v1}
     volumes:
       - ./uploads:/app/uploads
     command: python -m workers.temporal_worker --role pipeline
@@ -149,15 +149,16 @@ services:
     env_file:
       - path: .env
         required: false
+    # Host network: vLLM (:8000) and llama.cpp (:5011) listen on 127.0.0.1 only,
+    # which a bridged container cannot reach. Every dependency is dialled on loopback.
+    network_mode: host
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@postgres:5432/${POSTGRES_DB:-docuflow}
-      MINIO_ENDPOINT: minio:9000
-      TEMPORAL_HOST: temporal:7233
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-docuflow}:${POSTGRES_PASSWORD:-docuflow}@127.0.0.1:5433/${POSTGRES_DB:-docuflow}
+      MINIO_ENDPOINT: 127.0.0.1:9000
+      TEMPORAL_HOST: 127.0.0.1:7233
       UPLOAD_DIR: /app/uploads
-      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://host.docker.internal:8000/v1}
-      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://host.docker.internal:5011/v1}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      VLLM_SERVER_URL: ${VLLM_SERVER_URL:-http://127.0.0.1:8000/v1}
+      AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-http://127.0.0.1:5011/v1}
     volumes:
       - ./uploads:/app/uploads
     command: python -m workers.temporal_worker --role extraction

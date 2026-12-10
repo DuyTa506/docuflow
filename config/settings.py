@@ -620,6 +620,11 @@ class Settings(BaseSettings):
         env="MAX_UPLOAD_BYTES",
         description="Reject uploads larger than this (default 500 MiB)",
     )
+    max_override_upload_bytes: int = Field(
+        default=20 * 1024 * 1024,
+        env="MAX_OVERRIDE_UPLOAD_BYTES",
+        description="Cap for text/translation/summary override files (default 20 MiB)",
+    )
     max_documents_per_user: int = Field(
         default=200,
         env="MAX_DOCUMENTS_PER_USER",

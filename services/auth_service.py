@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from config.settings import settings
 from data.db_models import User
 from data.id_generator import IdGenerator
+from services.document_access import REVIEWED_GROUP, REVIEWER, ROLES
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +207,61 @@ class AuthService:
         if not self.verify_password(current_password, user.password_hash):
             raise ValueError("Incorrect current password")
         user.password_hash = self.hash_password(new_password)
+        db.commit()
+        db.refresh(user)
+        return user
+
+    def set_role(
+        self, db: Session, user_id: str, role: str, *, requesting_user_id: Optional[str] = None
+    ) -> User:
+        """Grant or revoke MEMBER / REVIEWER / ADMIN (admin operation).
+
+        REVIEWER ("Hiệu đính, phê duyệt") only exists in the LIBRARY group. An admin
+        cannot change their own role, so nobody demotes the last admin by accident.
+        """
+        if role not in ROLES:
+            raise ValueError(f"Invalid role '{role}'. Allowed values: {', '.join(ROLES)}")
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is None:
+            raise ValueError("User not found")
+        if requesting_user_id and user_id == requesting_user_id:
+            raise ValueError("Cannot change your own role")
+        if role == REVIEWER and user.group != REVIEWED_GROUP:
+            raise ValueError(f"Role {REVIEWER} requires the {REVIEWED_GROUP} group")
+        user.role = role
+        db.commit()
+        db.refresh(user)
+        return user
+
+    def admin_update_user(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
+        group: Optional[str] = None,
+    ) -> User:
+        """Edit another user's full name, email or group (admin operation).
+
+        A REVIEWER must stay in the LIBRARY group; change their role first.
+        """
+        if group is not None and group not in ("TEACHER", "LIBRARY"):
+            raise ValueError(f"Invalid group '{group}'. Allowed values: TEACHER, LIBRARY")
+        user = db.query(User).filter(User.id == user_id).first()
+        if user is None:
+            raise ValueError("User not found")
+        if group is not None and group != user.group and user.role == REVIEWER:
+            raise ValueError(f"Role {REVIEWER} requires the {REVIEWED_GROUP} group")
+        if email is not None and email != user.email:
+            conflict = db.query(User).filter(User.email == email, User.id != user_id).first()
+            if conflict:
+                raise ValueError(f"Email '{email}' is already in use")
+            user.email = email
+        if full_name is not None:
+            user.full_name = full_name
+        if group is not None:
+            user.group = group
         db.commit()
         db.refresh(user)
         return user
