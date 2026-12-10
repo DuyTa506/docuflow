@@ -81,3 +81,150 @@ class TestSearchPagination:
         assert item["processing_status"] == "EXTRACTED"
         assert item["match_field"] == "title"
         assert "document_id" not in item
+
+
+def _filter_sql(db, dialect, inline_params=False) -> str:
+    """Compile every clause passed to a ``.filter(...)`` on the mocked session.
+
+    *inline_params* quotes the bound values into the SQL (REGCONFIG has no
+    literal renderer, so ``literal_binds`` cannot)."""
+    from sqlalchemy.sql import ClauseElement
+
+    parts = []
+    for call in db.mock_calls:
+        if not call[0].endswith("filter"):
+            continue
+        for arg in call.args:
+            if isinstance(arg, ClauseElement):
+                compiled = arg.compile(dialect=dialect)
+                if inline_params:
+                    parts.append(str(compiled) % {k: f"'{v}'" for k, v in compiled.params.items()})
+                else:
+                    parts.append(str(compiled))
+    return "\n".join(parts)
+
+
+def _search_postgres(search_in, query="điện", inline_params=False):
+    from sqlalchemy.dialects import postgresql
+
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "postgresql"
+    with patch.object(SearchService, "_visible_doc_ids", return_value=None):
+        SearchService().search(db, query, search_in=search_in, is_admin=True)
+    return _filter_sql(db, postgresql.dialect(), inline_params)
+
+
+class TestSearchQueryShape:
+    """Word search reads stored tsvector columns, so no plan ever re-parses the text."""
+
+    def test_postgres_content_matches_stored_tsvector_column(self):
+        sql = _search_postgres(["content"])
+        assert "digitized_texts.normalized_content_tsv @@ phraseto_tsquery" in sql
+        assert "to_tsvector" not in sql
+
+    def test_postgres_translations_match_stored_tsvector_column(self):
+        sql = _search_postgres(["translations"])
+        assert "translations.translated_content_tsv @@ phraseto_tsquery" in sql
+        assert "ILIKE" not in sql.upper()
+
+    def test_han_characters_are_separate_adjacent_words(self):
+        """'simple' keeps a Han run as one token; each character is its own word, and
+        the query needs them next to each other (建模 matches, 模建 does not)."""
+        sql = _search_postgres(["content"], "建模", inline_params=True)
+        assert "normalized_content_tsv @@ phraseto_tsquery('simple', ' 建  模 ')" in sql
+        assert "plainto_tsquery" not in sql
+
+    def test_whitespace_pieces_are_anded_phrases(self):
+        sql = _search_postgres(["content"], "Simulink  模型", inline_params=True)
+        assert (
+            "normalized_content_tsv @@ (phraseto_tsquery('simple', 'Simulink') "
+            "&& phraseto_tsquery('simple', ' 模  型 '))"
+        ) in sql
+
+    def test_latin_words_keep_plainto_semantics(self):
+        """'biến tần' is still 'biến' & 'tần' (any order), as plainto_tsquery gave."""
+        sql = _search_postgres(["translations"], " biến tần ", inline_params=True)
+        assert (
+            "translated_content_tsv @@ (phraseto_tsquery('simple', 'biến') "
+            "&& phraseto_tsquery('simple', 'tần'))"
+        ) in sql
+
+    def test_snippet_finds_a_contiguous_chinese_query(self):
+        text = "前言" * 80 + "基于Simulink的建模与仿真研究方法" + "结论" * 80
+        snippet = SearchService._extract_snippet(text, "建模")
+        assert "建模与仿真" in snippet
+        assert snippet.startswith("...") and snippet.endswith("...")
+
+
+class TestSearchSqliteFallback:
+    """Without Postgres the same searches fall back to substring ILIKE."""
+
+    def _seed(self, session):
+        from data.db_models import DigitizedText, Document, Translation, User
+
+        session.add(User(id="USR_901", username="u901", email="u901@x", password_hash="x"))
+        for doc_id in ("DOC_901", "DOC_902"):
+            session.add(Document(id=doc_id, user_id="USR_901", title=f"t{doc_id}", format="pdf"))
+        session.add(
+            DigitizedText(
+                id="DT_901", document_id="DOC_901", normalized_content="Hệ thống điện mặt trời"
+            )
+        )
+        session.add(
+            Translation(
+                id="TR_902",
+                document_id="DOC_902",
+                target_language="vi",
+                translated_content="Bộ biến tần inverter ba pha",
+            )
+        )
+        session.flush()
+
+    def test_content_and_translations_found_by_substring(self, test_db_session):
+        self._seed(test_db_session)
+        svc = SearchService()
+        content = svc.search(test_db_session, "điện", search_in=["content"], is_admin=True)
+        trans = svc.search(test_db_session, "inverter", search_in=["translations"], is_admin=True)
+        assert [i["id"] for i in content["items"]] == ["DOC_901"]
+        assert [i["match_field"] for i in trans["items"]] == ["translations"]
+        assert [i["id"] for i in trans["items"]] == ["DOC_902"]
+
+    def test_chinese_still_matches_by_substring(self, test_db_session):
+        from data.db_models import DigitizedText
+
+        self._seed(test_db_session)
+        test_db_session.add(
+            DigitizedText(
+                id="DT_902", document_id="DOC_902", normalized_content="建模与仿真研究方法"
+            )
+        )
+        test_db_session.flush()
+        svc = SearchService()
+        hit = svc.search(test_db_session, "建模", search_in=["content"], is_admin=True)
+        miss = svc.search(test_db_session, "模建", search_in=["content"], is_admin=True)
+        assert [i["id"] for i in hit["items"]] == ["DOC_902"]
+        assert miss["items"] == []
+
+    def test_matches_load_only_the_text_the_snippet_needs(self, test_db_session):
+        """Hits must not pull ocr_content / translated_elements (megabytes per row)."""
+        from sqlalchemy import event
+
+        self._seed(test_db_session)
+        statements = []
+        engine = test_db_session.get_bind()
+
+        def _record(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _record)
+        try:
+            SearchService().search(
+                test_db_session, "inverter", search_in=["content", "translations"], is_admin=True
+            )
+        finally:
+            event.remove(engine, "before_cursor_execute", _record)
+
+        content_sql = next(s for s in statements if "FROM digitized_texts" in s)
+        trans_sql = next(s for s in statements if "FROM translations" in s)
+        assert "digitized_texts.ocr_content AS" not in content_sql
+        assert "translations.translated_elements AS" not in trans_sql

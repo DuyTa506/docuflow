@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from api.dependencies import get_current_user, get_db
 from api.schemas import ReviewStatus, SearchResponse, SyncStatus
 from data.db_models import User
+from services.document_access import visible_documents
 from services.search_service import SearchService
 
 router = APIRouter(prefix="/api/v2", tags=["search"])
@@ -23,7 +24,7 @@ _svc = SearchService()
 
 
 @router.get("/search", response_model=SearchResponse)
-async def search(
+def search(
     q: str = Query(..., min_length=1, description="Search query"),
     search_in: Optional[str] = Query(
         None,
@@ -51,6 +52,7 @@ async def search(
         is_admin=(user.role == "ADMIN"),
         review_status=review_status,
         sync_status=sync_status,
+        scope=visible_documents(user),
     )
     total = result.get("total", 0)
     total_pages = math.ceil(total / limit) if total > 0 else 1
