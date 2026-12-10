@@ -10,7 +10,10 @@ Used by translation, summary, and OCR-text upload/override endpoints.
 
 from fastapi import HTTPException, UploadFile
 
+from config.settings import settings
+
 ALLOWED_EXTENSIONS = {".txt", ".docx"}
+_READ_CHUNK = 1024 * 1024
 
 
 async def extract_text_from_upload(file: UploadFile) -> str:
@@ -25,6 +28,7 @@ async def extract_text_from_upload(file: UploadFile) -> str:
 
     Raises:
         HTTPException 400: if the file type is unsupported or content is empty.
+        HTTPException 413: if the file is larger than MAX_OVERRIDE_UPLOAD_BYTES.
     """
     filename = file.filename or ""
     ext = _get_extension(filename)
@@ -35,7 +39,7 @@ async def extract_text_from_upload(file: UploadFile) -> str:
             detail=f"Unsupported file type '{ext}'. Allowed: .txt, .docx",
         )
 
-    raw_bytes = await file.read()
+    raw_bytes = await _read_capped(file, settings.max_override_upload_bytes)
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
@@ -52,6 +56,20 @@ async def extract_text_from_upload(file: UploadFile) -> str:
 
 
 # ── Private helpers ──────────────────────────────────────────────────
+
+
+async def _read_capped(file: UploadFile, limit: int) -> bytes:
+    """Read in chunks and stop as soon as the file passes ``limit`` bytes."""
+    chunks, total = [], 0
+    while chunk := await file.read(_READ_CHUNK):
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file is larger than the {limit} byte limit for correction files.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _get_extension(filename: str) -> str:

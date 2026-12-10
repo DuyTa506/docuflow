@@ -141,3 +141,13 @@ backups/
 # OCR KPI eval runs (predictions + audit logs)
 datasets/ocr_vlm_test_set/runs/
 datasets/ocr_vlm_test_set/work/
+
+# Customer files and archives dropped at the repo root — data, not source.
+# Root-only patterns: docx fixtures under tests/ stay tracked.
+/*.rar
+/*.docx
+/*.doc
+# E2E input books (PDF scans, ~285 MB per set).
+E2E_Test/inputs_*/
+# Left behind by the NTFS FUSE driver when an open file is deleted.
+.fuse_hidden*

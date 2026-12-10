@@ -4,8 +4,10 @@ Everything bulky moves: the original, page images, crops, export backgrounds, bu
 exports and translation files (~300 MB per book). Only text and trees stay — a few MB
 that search and the digest read without touching the archive.
 
-``scripts/archive_cache.py`` archives documents whose files have not changed for
-``CACHE_ARCHIVE_DAYS``. ``ObjectStorage`` calls ``restore_for_key`` on a miss, so the
+``scripts/archive_cache.py`` archives documents whose files have not been changed or
+read for ``CACHE_ARCHIVE_DAYS``. Nothing in the DB records reads, so ``note_read``
+touches ``documents/<doc>/last_access`` (outside the archived folders) on reads, at
+most hourly per process. ``ObjectStorage`` calls ``restore_for_key`` on a miss, so the
 first read of an archived document brings all of it back (seconds per book), and
 before a delete, so a stale archived copy cannot reappear later.
 Disabled while ``CACHE_ARCHIVE_DIR`` is empty.
@@ -21,6 +23,7 @@ import os
 import re
 import tarfile
 import tempfile
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -28,6 +31,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from config.settings import settings
+from utils.storage_keys import access_marker_key
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +40,11 @@ _ARCHIVED_KEY_RE = re.compile(
     r"^documents/(?P<doc>[^/]+)/(?:original|pages|crops|export_bg|exports|translations)/"
 )
 _DOCUMENT_PREFIX_RE = re.compile(r"^documents/(?P<doc>[^/]+)/?$")
+_ACCESS_MARKER_RE = re.compile(r"^documents/(?P<doc>[^/]+)/last_access$")
+
+# Per process: doc_id -> time.monotonic() of its last marker touch.
+_ACCESS_NOTE_INTERVAL_S = 3600
+_last_access_note: dict[str, float] = {}
 
 # The document this task is archiving right now: its own deletes must not restore it.
 _archiving: ContextVar[Optional[str]] = ContextVar("archiving_document", default=None)
@@ -157,13 +166,38 @@ def archive_document(storage, doc_id: str) -> int:
     return len(keys)
 
 
+def note_read(storage, key: str) -> None:
+    """Record a read of an archivable file: touch the document's access marker.
+
+    At most once an hour per document and process; never fails the read."""
+    doc_id = archived_doc_id(key)
+    if not doc_id or doc_id == _archiving.get():
+        return
+    now = time.monotonic()
+    last = _last_access_note.get(doc_id)
+    if last is not None and now - last < _ACCESS_NOTE_INTERVAL_S:
+        return
+    _last_access_note[doc_id] = now
+    try:
+        storage.put_bytes(access_marker_key(doc_id), b"", content_type="text/plain")
+    except Exception:
+        logger.warning("Could not note a read of %s", doc_id, exc_info=True)
+
+
 def stale_documents(
     objects: Iterable[tuple[str, datetime]], *, cutoff: datetime, busy: set[str]
 ) -> list[str]:
-    """Documents whose newest archivable object predates ``cutoff`` and no task is using."""
+    """Documents with archivable files, none of them changed and the document not read
+    (its access marker) since ``cutoff``, and no task using it."""
     newest: dict[str, datetime] = {}
+    has_files: set[str] = set()
     for key, modified in objects:
         doc_id = archived_doc_id(key)
+        if doc_id:
+            has_files.add(doc_id)
+        else:
+            m = _ACCESS_MARKER_RE.match(key or "")
+            doc_id = m.group("doc") if m else None
         if doc_id and (doc_id not in newest or modified > newest[doc_id]):
             newest[doc_id] = modified
-    return sorted(d for d, t in newest.items() if t < cutoff and d not in busy)
+    return sorted(d for d, t in newest.items() if d in has_files and t < cutoff and d not in busy)

@@ -7,7 +7,14 @@ __pycache__
 .ruff_cache
 uploads
 *.log
-.env
+.env*
 Fe-Library/node_modules
 Fe-Library/dist
 SETUPS/llms/models
+# Never part of the image: backups, model weights, datasets, test runs, archives
+backups
+SETUPS
+datasets
+E2E_Test
+htmlcov
+*.rar

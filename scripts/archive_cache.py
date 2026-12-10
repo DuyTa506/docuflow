@@ -1,7 +1,8 @@
 """Move idle documents' files from MinIO to CACHE_ARCHIVE_DIR (services/cache_archive.py).
 
 Run nightly by deploy/docuflow-cache-archive.timer. A document qualifies when none of
-its files changed for CACHE_ARCHIVE_DAYS and no task of it is PENDING/RUNNING.
+its files changed, and it was not read (its last_access marker), for CACHE_ARCHIVE_DAYS,
+and no task of it is PENDING/RUNNING.
 
     python scripts/archive_cache.py            # archive what qualifies
     python scripts/archive_cache.py --dry-run  # only list it
