@@ -22,7 +22,9 @@ class TestTranslationRepositoryList:
             _row("T2", "vi", "COMPLETED"),
             _row("T3", "en", "COMPLETED"),
         ]
-        db.query.return_value.filter.return_value.order_by.return_value.all.return_value = rows
+        db.query.return_value.options.return_value.filter.return_value.order_by.return_value.all.return_value = (
+            rows
+        )
         repo = TranslationRepository(db)
         result = repo.list("DOC_001")
         assert len(result) == 2

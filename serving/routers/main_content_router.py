@@ -48,7 +48,7 @@ async def start_main_content_extraction(
 
 
 @router.get("/{document_id}/main-content")
-async def get_main_content(
+def get_main_content(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -75,7 +75,7 @@ async def get_main_content(
 
 
 @router.get("/{document_id}/main-content/list", response_model=list[MainContentListItem])
-async def list_main_content(
+def list_main_content(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -97,7 +97,7 @@ async def list_main_content(
 
 
 @router.get("/{document_id}/main-content/{main_content_id}", response_model=MainContentResponse)
-async def get_main_content_by_id(
+def get_main_content_by_id(
     document_id: str,
     main_content_id: str,
     db: Session = Depends(get_db),

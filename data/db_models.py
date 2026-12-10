@@ -61,6 +61,9 @@ class User(Base):
 
     Roles (permission level):
       MEMBER   — standard access; can upload and manage their own documents
+      REVIEWER — "Hiệu đính, phê duyệt", LIBRARY group only: no upload; sees every
+                 LIBRARY-owned document, edits only its digest, approves and syncs it
+                 (services/document_access.py)
       ADMIN    — elevated access; can approve/deactivate accounts, see all documents
 
     Status lifecycle:
@@ -78,7 +81,7 @@ class User(Base):
     full_name = Column(String, nullable=True)
     email = Column(String, unique=True, nullable=True)
     group = Column(String, nullable=False, default="TEACHER")  # TEACHER, LIBRARY
-    role = Column(String, nullable=False, default="MEMBER")  # MEMBER, ADMIN
+    role = Column(String, nullable=False, default="MEMBER")  # MEMBER, REVIEWER, ADMIN
     status = Column(
         String, nullable=False, default="PENDING_APPROVAL"
     )  # ACTIVE, PENDING_APPROVAL, DEACTIVATED
@@ -301,6 +304,8 @@ class DigitizedText(Base):
     normalized_content = Column(Text, nullable=True)
     ocr_content_key = Column(String, nullable=True)
     normalized_content_key = Column(String, nullable=True)
+    # Postgres also has normalized_content_tsv (generated, unmapped, never written;
+    # data/database.py::_SEARCH_VECTOR_DDL). Autogenerate must not drop it.
     text_overridden = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -327,6 +332,7 @@ class Translation(Base):
     target_language = Column(String, nullable=False, default="vi")
     translated_content = Column(Text, nullable=True)
     translated_content_key = Column(String, nullable=True)
+    # Postgres also has translated_content_tsv (generated, unmapped, never written).
     translated_file_path = Column(String, nullable=True)
     translated_elements = Column(Text, nullable=True)  # JSON list of translated layout blocks
     translated_elements_key = Column(String, nullable=True)

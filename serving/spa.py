@@ -10,10 +10,12 @@ proxy without a rebuild or a per-machine config file.
 """
 
 import logging
+import mimetypes
 import os
+import re
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,15 @@ logger = logging.getLogger(__name__)
 # swallowed by the catch-all, because it is registered after them but matches
 # anything they miss (a mistyped endpoint under a real prefix).
 _API_PREFIXES = ("api/", "docs", "redoc", "openapi.json", "health")
+
+# Angular's output hashing: `main.0123456789abcdef.js`. Such a name changes with
+# its content, so the browser may keep it for a year without asking again.
+_HASHED_NAME = re.compile(r"\.[0-9a-f]{16,}\.[A-Za-z0-9]+$")
+_IMMUTABLE = "public, max-age=31536000, immutable"
+# These keep their name across builds (env.json is edited on deploy): revalidate.
+_REVALIDATE = ("index.html", "assets/env.json")
+# Written by scripts/precompress_spa.py; preferred in this order.
+_PRECOMPRESSED = (("br", ".br"), ("gzip", ".gz"))
 
 
 def default_dist_dir() -> Path:
@@ -51,6 +62,53 @@ def _resolve_within(root: Path, relative: str) -> Path | None:
     return candidate
 
 
+def _accepted_encodings(header: str) -> set[str]:
+    accepted = set()
+    for part in header.split(","):
+        token, _, params = part.strip().partition(";")
+        q = re.search(r"q=([0-9.]+)", params)
+        try:
+            refused = q is not None and float(q.group(1)) == 0
+        except ValueError:
+            refused = False
+        if token and not refused:
+            accepted.add(token.strip().lower())
+    return accepted
+
+
+def _file_response(root: Path, file: Path, request: Request) -> FileResponse:
+    """``file`` with its cache policy, or its fresh precompressed sibling if accepted.
+
+    No blanket compression middleware: it would break the PDF Range responses.
+    A sibling older than its source (rebuilt, or env.json edited) is never used.
+    """
+    relative = file.relative_to(root).as_posix()
+    headers: dict[str, str] = {}
+    if _HASHED_NAME.search(file.name):
+        headers["Cache-Control"] = _IMMUTABLE
+    elif relative in _REVALIDATE:
+        headers["Cache-Control"] = "no-cache"
+
+    mtime = file.stat().st_mtime
+    fresh = []
+    for encoding, suffix in _PRECOMPRESSED:
+        sibling = file.with_name(file.name + suffix)
+        if sibling.is_file() and sibling.stat().st_mtime >= mtime:
+            fresh.append((encoding, sibling))
+    if not fresh:
+        return FileResponse(file, headers=headers)
+
+    headers["Vary"] = "Accept-Encoding"
+    if "range" not in request.headers:
+        accepted = _accepted_encodings(request.headers.get("accept-encoding", ""))
+        for encoding, sibling in fresh:
+            if encoding in accepted:
+                media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+                headers["Content-Encoding"] = encoding
+                return FileResponse(sibling, media_type=media_type, headers=headers)
+    return FileResponse(file, headers=headers)
+
+
 def mount_spa(app: FastAPI, dist_dir: Path | None = None) -> bool:
     """Serve `dist_dir` for every path the API itself does not handle.
 
@@ -77,15 +135,12 @@ def mount_spa(app: FastAPI, dist_dir: Path | None = None) -> bool:
     # it still wins. Angular does its own routing, hence a real page (not a
     # 404) for any path that is not a file in the build.
     @app.get("/{full_path:path}", include_in_schema=False)
-    async def serve_spa(full_path: str):
+    def serve_spa(full_path: str, request: Request):
         if full_path.startswith(_API_PREFIXES):
             raise HTTPException(status_code=404, detail="Not found")
 
         file = _resolve_within(root, full_path)
-        if file is not None:
-            return FileResponse(file)
-
-        return FileResponse(index)
+        return _file_response(root, file if file is not None else index, request)
 
     logger.info("Serving frontend from %s", root)
     return True

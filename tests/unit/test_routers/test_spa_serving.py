@@ -132,3 +132,112 @@ class TestWithoutABuild:
 
         assert client.get("/api/v2/ping").json() == {"ok": True}
         assert client.get("/").status_code == 404
+
+
+# ── Caching and precompressed bundles ─────────────────────────────────
+
+HASHED = "main.0123456789abcdef.js"
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+@pytest.fixture
+def built(tmp_path: Path) -> Path:
+    """A build after `ng build` + scripts/precompress_spa.py."""
+    import gzip
+    import os
+
+    root = tmp_path / "dist"
+    (root / "assets").mkdir(parents=True)
+    (root / "index.html").write_text("<html>SPA</html>")
+    (root / "assets" / "env.json").write_text('{"apiUrl": "/api/v2/"}')
+    (root / "favicon.ico").write_bytes(b"ico")
+    bundle = root / HASHED
+    bundle.write_text("console.log('bundle')" * 50)
+    (root / (HASHED + ".gz")).write_bytes(gzip.compress(bundle.read_bytes()))
+    (root / (HASHED + ".br")).write_bytes(b"BROTLI-BYTES")
+    stale = root / "styles.fedcba9876543210.css"
+    stale.write_text("body{}")
+    (root / "styles.fedcba9876543210.css.gz").write_bytes(gzip.compress(b"OLD"))
+    # The source changed after it was compressed: the .gz must not be served.
+    os.utime(stale, (stale.stat().st_mtime + 100,) * 2)
+    return root
+
+
+@pytest.fixture
+def built_client(built: Path) -> TestClient:
+    from serving.spa import mount_spa
+
+    app = FastAPI()
+    mount_spa(app, built)
+    return TestClient(app)
+
+
+class TestCaching:
+    def test_hashed_bundles_are_cached_for_a_year(self, built_client):
+        resp = built_client.get(f"/{HASHED}", headers={"Accept-Encoding": "identity"})
+
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == IMMUTABLE
+
+    @pytest.mark.parametrize("path", ["/", "/index.html", "/some/client/route"])
+    def test_the_index_is_always_revalidated(self, built_client, path):
+        resp = built_client.get(path)
+
+        assert "SPA" in resp.text
+        assert resp.headers["cache-control"] == "no-cache"
+
+    def test_env_json_is_always_revalidated(self, built_client):
+        resp = built_client.get("/assets/env.json")
+
+        assert resp.headers["cache-control"] == "no-cache"
+
+    def test_an_unhashed_file_is_not_marked_immutable(self, built_client):
+        resp = built_client.get("/favicon.ico")
+
+        assert resp.status_code == 200
+        assert "immutable" not in resp.headers.get("cache-control", "")
+
+
+class TestPrecompressed:
+    def test_brotli_is_preferred_when_accepted(self, built_client):
+        resp = built_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip, br"})
+
+        assert resp.headers["content-encoding"] == "br"
+        assert resp.headers["vary"] == "Accept-Encoding"
+        assert resp.headers["content-type"].startswith(
+            ("application/javascript", "text/javascript")
+        )
+        assert resp.headers["cache-control"] == IMMUTABLE
+
+    def test_gzip_when_brotli_is_not_accepted(self, built_client):
+        resp = built_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip"})
+
+        assert resp.headers["content-encoding"] == "gzip"
+        assert resp.text == "console.log('bundle')" * 50  # the client inflates it
+
+    def test_a_refused_encoding_is_not_used(self, built_client):
+        resp = built_client.get(f"/{HASHED}", headers={"Accept-Encoding": "br;q=0, gzip"})
+
+        assert resp.headers["content-encoding"] == "gzip"
+
+    def test_plain_file_without_accept_encoding(self, built_client):
+        resp = built_client.get(f"/{HASHED}", headers={"Accept-Encoding": "identity"})
+
+        assert "content-encoding" not in resp.headers
+        assert resp.headers["vary"] == "Accept-Encoding"
+        assert resp.text == "console.log('bundle')" * 50
+
+    def test_a_stale_sibling_is_ignored(self, built_client):
+        resp = built_client.get("/styles.fedcba9876543210.css", headers={"Accept-Encoding": "gzip"})
+
+        assert "content-encoding" not in resp.headers
+        assert resp.text == "body{}"
+
+    def test_a_range_request_gets_the_plain_file(self, built_client):
+        resp = built_client.get(
+            f"/{HASHED}", headers={"Accept-Encoding": "gzip", "Range": "bytes=0-6"}
+        )
+
+        assert "content-encoding" not in resp.headers
+        assert resp.status_code == 206
+        assert resp.content == b"console"

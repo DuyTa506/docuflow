@@ -5,6 +5,7 @@ inserted a second DigitizedText row and could re-insert pages. Export failure
 must fail the task only when pages + text already exist.
 """
 
+import asyncio
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -142,6 +143,10 @@ class TestExtractedResumeExportOnly:
                 mark_failed_on_error=False,
                 attempt=2,
             )
+            # The rebuild runs after the task, in the background.
+            from services import document_service
+
+            await asyncio.gather(*list(document_service._export_prebuilds))
 
         body.assert_not_awaited()
         inv.assert_called_once_with("DOC_013")

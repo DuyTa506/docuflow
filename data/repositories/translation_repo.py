@@ -4,7 +4,7 @@ Translation repository — queries for Translation model.
 
 from typing import List, Optional
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from data.db_models import Translation
 
@@ -27,9 +27,13 @@ class TranslationRepository:
         )
 
     def list(self, document_id: str) -> List[Translation]:
-        """Return one translation per target_language (most recent)."""
+        """Return one translation per target_language (most recent).
+
+        The MB-sized blobs stay unloaded; a caller that needs one reads it lazily.
+        """
         rows = (
             self.db.query(Translation)
+            .options(defer(Translation.translated_content), defer(Translation.translated_elements))
             .filter(Translation.document_id == document_id)
             .order_by(Translation.target_language, Translation.created_at.desc())
             .all()

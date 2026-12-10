@@ -66,7 +66,7 @@ async def start_keyword_extraction(
 
 
 @router.get("/{document_id}/keywords", response_model=KeywordsResponse)
-async def get_keywords(
+def get_keywords(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -91,7 +91,7 @@ async def get_keywords(
     "/{document_id}/keywords/extractions",
     response_model=List[KeywordExtractionListItem],
 )
-async def list_keyword_extractions(
+def list_keyword_extractions(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -105,7 +105,7 @@ async def list_keyword_extractions(
     "/{document_id}/keywords/extractions/{extraction_id}",
     response_model=KeywordExtractionListItem,
 )
-async def get_keyword_extraction(
+def get_keyword_extraction(
     document_id: str,
     extraction_id: str,
     db: Session = Depends(get_db),

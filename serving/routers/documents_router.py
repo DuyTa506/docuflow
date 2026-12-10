@@ -8,6 +8,7 @@ GET    /api/v2/documents
 GET    /api/v2/documents/{id}
 GET    /api/v2/documents/{id}/text
 GET    /api/v2/documents/{id}/text/download — Download OCR/normalized text as .txt file
+GET    /api/v2/documents/{id}/text/pages/{n}/view — One page of the OCR PDF (inline)
 GET    /api/v2/documents/{id}/pages
 GET    /api/v2/documents/{id}/elements
 DELETE /api/v2/documents/{id}
@@ -18,7 +19,18 @@ import logging
 import os
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from sqlalchemy.orm import Session
 
 from api.dependencies import get_authorized_document, get_current_user, get_db
@@ -38,9 +50,10 @@ from config.settings import settings
 from data.db_models import Task, User
 from data.repositories import DocumentRepository
 from data.repositories.document_repo import delete_document_cascade
+from services.document_access import REVIEWER, visible_documents
 from services.document_review_service import review_fields
 from services.document_service import DocumentService
-from services.export_service import export_service
+from services.export_service import PageViewUnavailable, export_service
 from services.pipeline.temporal_client import (
     cancel_extraction_workflow,
     terminate_document_workflows,
@@ -245,7 +258,7 @@ async def cancel_extraction(
 
 
 @router.get("", response_model=DocumentListResponse)
-async def list_documents(
+def list_documents(
     page: int = Query(1, ge=1),
     limit: int = Query(50, ge=1, le=100),
     review_status: Optional[ReviewStatus] = Query(None, description="PENDING | APPROVED"),
@@ -259,9 +272,10 @@ async def list_documents(
     ``review_status`` / ``sync_status`` filter the list — the library-sync page
     asks for ``review_status=APPROVED`` and, optionally, ``sync_status=SYNCED``.
 
-    Visibility rules:
-    - ADMIN  → sees all documents from all users
-    - MEMBER → sees only their own documents
+    Visibility rules (services/document_access):
+    - ADMIN    → sees all documents from all users
+    - REVIEWER → sees every document owned by a LIBRARY-group account
+    - MEMBER   → sees only their own documents
 
     Each item includes a `task_summary` dict with the latest status of each
     pipeline task (EXTRACT, TRANSLATE, SUMMARIZE, KEYWORDS, etc.).
@@ -275,6 +289,10 @@ async def list_documents(
     if user.role == "ADMIN":
         docs = repo.list(limit=limit, offset=offset, **filters)
         total = repo.count(**filters)
+    elif user.role == REVIEWER:
+        where = visible_documents(user)
+        docs = repo.list(limit=limit, offset=offset, where=where, **filters)
+        total = repo.count(where=where, **filters)
     else:
         docs = repo.list_for_user(user.id, limit=limit, offset=offset, **filters)
         total = repo.count_for_user(user.id, **filters)
@@ -285,8 +303,9 @@ async def list_documents(
     doc_ids = [d.id for d in docs]
     task_summary_map: dict[str, dict[str, str]] = {doc_id: {} for doc_id in doc_ids}
     if doc_ids:
+        # Three columns, not whole rows: result / error / eta_estimator_state are large.
         tasks = (
-            db.query(Task)
+            db.query(Task.document_id, Task.task_type, Task.status)
             .filter(Task.document_id.in_(doc_ids))
             .order_by(Task.created_at.asc())  # asc so latest overwrites earlier
             .all()
@@ -327,7 +346,7 @@ async def list_documents(
 
 
 @router.get("/{document_id}", response_model=DocumentDetailResponse)
-async def get_document(
+def get_document(
     document_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -361,19 +380,24 @@ async def get_document(
 
 
 @router.get("/{document_id}/text", response_model=DocumentTextResponse)
-async def get_document_text(
+def get_document_text(
     document_id: str,
     preview_pages: Optional[int] = Query(
         None,
         ge=1,
         description="If set, return only the first N pages of text (preview mode).",
     ),
+    page_from: int = Query(
+        1,
+        ge=1,
+        description="With preview_pages, return pages page_from … page_from+N-1.",
+    ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     """Get OCR and/or normalized text for a document (own docs only; admin can access all)."""
     from utils.content_storage import read_text_field
-    from utils.preview_text import preview_flat_text, preview_from_page_markdown
+    from utils.preview_text import page_range, preview_flat_text, preview_from_page_markdown
     from utils.text_assembly import assemble_ocr_from_pages
 
     get_authorized_document(document_id, user, db)
@@ -383,13 +407,20 @@ async def get_document_text(
         return DocumentTextResponse(document_id=document_id)
 
     truncated = False
+    past_end = False
 
     if preview_pages:
         # Preview mode: fetch only the pages actually needed instead of every
         # page in the document, so response time doesn't scale with the
         # document's total page count.
         total_pages = repo.count_pages(document_id)
-        pages = repo.get_pages(document_id, limit=preview_pages) if total_pages else []
+        past_end = bool(total_pages) and page_from > total_pages
+        if not total_pages or past_end:
+            pages = []
+        elif page_from > 1:
+            pages = repo.get_pages(document_id, limit=preview_pages, offset=page_from - 1)
+        else:
+            pages = repo.get_pages(document_id, limit=preview_pages)
     else:
         pages = repo.get_pages(document_id)
         total_pages = len(pages) if pages else None
@@ -399,13 +430,17 @@ async def get_document_text(
             # `pages` is already limited to `preview_pages` rows via SQL —
             # join them as-is rather than re-slicing.
             ocr_content, _, _ = preview_from_page_markdown(pages, None, field="markdown_content")
-            truncated = total_pages is not None and len(pages) < total_pages
+            truncated = total_pages is not None and (page_from > 1 or len(pages) < total_pages)
         else:
             ocr_content = assemble_ocr_from_pages(pages)
+    elif past_end:
+        ocr_content, truncated = "", True
     else:
         ocr_content = read_text_field(inline=dt.ocr_content, key=dt.ocr_content_key)
         if preview_pages:
-            ocr_content, ocr_trunc = preview_flat_text(ocr_content, preview_pages)
+            ocr_content, ocr_trunc = preview_flat_text(
+                ocr_content, preview_pages, page_from=page_from
+            )
             truncated = truncated or ocr_trunc
 
     full_normalized = (
@@ -416,18 +451,25 @@ async def get_document_text(
         or ocr_content
     )
 
-    if preview_pages:
-        normalized_content, norm_trunc = preview_flat_text(full_normalized, preview_pages)
+    if past_end:
+        normalized_content = ""
+    elif preview_pages:
+        normalized_content, norm_trunc = preview_flat_text(
+            full_normalized, preview_pages, page_from=page_from
+        )
         truncated = truncated or norm_trunc
     else:
         normalized_content = full_normalized
 
+    first_page, last_page = page_range(page_from, preview_pages, total_pages or None)
     return DocumentTextResponse(
         document_id=document_id,
         ocr_content=ocr_content,
         normalized_content=normalized_content,
         truncated=truncated,
         total_pages=total_pages,
+        page_from=first_page,
+        page_to=last_page,
     )
 
 
@@ -435,14 +477,14 @@ async def get_document_text(
 
 
 @router.get("/{document_id}/exports/status")
-async def export_cache_status(
+def export_cache_status(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ):
     """Report which download exports are already cached in MinIO (fast download)."""
     get_authorized_document(document_id, _user, db)
-    return await asyncio.to_thread(export_service.export_cache_status, db, document_id)
+    return export_service.export_cache_status(db, document_id)
 
 
 # ── Download OCR / normalized text as file ──────────────────────────
@@ -486,7 +528,7 @@ async def download_document_text(
     """
     from utils.file_download import is_native_word_document
 
-    doc = get_authorized_document(document_id, user, db)
+    doc = await asyncio.to_thread(get_authorized_document, document_id, user, db)
 
     try:
         key, filename, media_type, data = await asyncio.to_thread(
@@ -529,6 +571,34 @@ async def download_document_text(
     )
 
 
+# ── One page of the OCR PDF for the result viewer ───────────────────
+
+
+@router.get("/{document_id}/text/pages/{page_number}/view")
+def view_document_text_page(
+    document_id: str,
+    page_number: int = Path(..., ge=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Page ``page_number`` of the default OCR PDF download as a 1-page inline PDF.
+
+    404: no such page / no OCR yet. 409: no page layout (Word source, text-only export).
+    """
+    doc = get_authorized_document(document_id, user, db)
+    try:
+        data = export_service.ocr_page_pdf(db, doc, page_number)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PageViewUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="ocr_page_{page_number:04d}.pdf"'},
+    )
+
+
 # ── Upload corrected OCR / text ──────────────────────────────────────
 
 
@@ -565,7 +635,7 @@ async def upload_document_text(
 
 
 @router.get("/{document_id}/pages", response_model=list[PageListItem])
-async def get_document_pages(
+def get_document_pages(
     document_id: str,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -587,7 +657,7 @@ async def get_document_pages(
 
 
 @router.get("/{document_id}/pages/{page_number}/image")
-async def get_page_image(
+def get_page_image(
     document_id: str,
     page_number: int,
     request: Request,
@@ -600,17 +670,14 @@ async def get_page_image(
     from services.object_storage import get_object_storage
 
     get_authorized_document(document_id, user, db)
-    repo = DocumentRepository(db)
-    pages = repo.get_pages(document_id)
-    page = next((p for p in pages if p.page_number == page_number), None)
+    page = DocumentRepository(db).get_page(document_id, page_number)
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
 
     if page.image_key:
         storage = get_object_storage()
-        if await asyncio.to_thread(storage.exists, page.image_key):
-            return await asyncio.to_thread(
-                build_stored_file_response,
+        if storage.exists(page.image_key):
+            return build_stored_file_response(
                 page.image_key,
                 download_name=f"page_{page_number:04d}.jpg",
                 content_type="image/jpeg",
@@ -630,7 +697,7 @@ async def get_page_image(
 
 
 @router.get("/{document_id}/elements", response_model=list[ElementListItem])
-async def get_document_elements(
+def get_document_elements(
     document_id: str,
     label: Optional[str] = Query(None),
     db: Session = Depends(get_db),

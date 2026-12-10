@@ -77,7 +77,7 @@ async def start_research_direction_extraction(
     "/api/v2/documents/{document_id}/research-directions",
     response_model=ResearchDirectionsResponse,
 )
-async def get_research_directions(
+def get_research_directions(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -108,7 +108,7 @@ async def get_research_directions(
     "/api/v2/documents/{document_id}/research-directions/extractions",
     response_model=List[ResearchExtractionListItem],
 )
-async def list_research_extractions(
+def list_research_extractions(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -122,7 +122,7 @@ async def list_research_extractions(
     "/api/v2/documents/{document_id}/research-directions/extractions/{extraction_id}",
     response_model=ResearchExtractionListItem,
 )
-async def get_research_extraction(
+def get_research_extraction(
     document_id: str,
     extraction_id: str,
     db: Session = Depends(get_db),
@@ -144,7 +144,7 @@ async def get_research_extraction(
     response_model=CatalogDirectionResponse,
     status_code=201,
 )
-async def add_catalog_direction(
+def add_catalog_direction(
     body: CatalogDirectionRequest,
     db: Session = Depends(get_db),
     _admin: User = Depends(require_role("ADMIN")),
@@ -168,7 +168,7 @@ async def add_catalog_direction(
     "/api/v2/research-directions/catalog",
     response_model=List[CatalogListItem],
 )
-async def list_catalog(
+def list_catalog(
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ):

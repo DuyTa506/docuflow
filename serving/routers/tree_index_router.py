@@ -86,7 +86,7 @@ async def build_tree_index(
 
 
 @router.get("/{document_id}/tree-index")
-async def get_tree_index(
+def get_tree_index(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),

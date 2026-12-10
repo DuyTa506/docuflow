@@ -46,7 +46,7 @@ async def start_summarization(
 
 
 @router.get("/{document_id}/summaries", response_model=list[SummaryListItem])
-async def list_summaries(
+def list_summaries(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -70,7 +70,7 @@ async def list_summaries(
 
 
 @router.get("/{document_id}/summaries/{summary_id}", response_model=SummaryResponse)
-async def get_summary(
+def get_summary(
     document_id: str,
     summary_id: str,
     db: Session = Depends(get_db),
@@ -101,9 +101,12 @@ async def download_summary(
     user: User = Depends(get_current_user),
 ):
     """Download a summary as .docx or .pdf."""
-    doc = get_authorized_document(document_id, user, db)
 
-    s = SummaryRepository(db).get(summary_id, document_id)
+    def _load():
+        doc = get_authorized_document(document_id, user, db)
+        return doc, SummaryRepository(db).get(summary_id, document_id)
+
+    doc, s = await asyncio.to_thread(_load)
     if not s:
         raise HTTPException(status_code=404, detail="Summary not found")
     if not s.content:

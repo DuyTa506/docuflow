@@ -5,12 +5,14 @@ Instantiates the FastAPI app, registers all v2 routers,
 and runs the startup initialisation.  No endpoint logic lives here.
 """
 
+import logging
 import os
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from api.dependencies import reviewer_write_guard
 from config.settings import settings
 from data.database import init_database
 from services.pipeline.admission import AdmissionRejected, http_exception
@@ -36,6 +38,12 @@ from serving.routers.digest_router import router as digest_router
 from serving.routers.integration_router import router as integration_router
 from serving.routers.review_router import router as review_router
 from serving.spa import mount_spa
+
+# ── Logging ─────────────────────────────────────────────────────────
+# uvicorn configures only its own loggers, and they do not propagate; without a
+# root handler every app logger.info was dropped. basicConfig leaves uvicorn's
+# loggers alone and does nothing if a root handler already exists.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 # ── Create FastAPI app ──────────────────────────────────────────────
 
@@ -131,7 +139,14 @@ for _router in [
     integration_router,
     review_router,
 ]:
-    workflow_app.include_router(_router)
+    # Every router serving a document route gets the reviewer write guard, so a
+    # reviewer's writes are refused unless services/document_access allows them.
+    _serves_documents = any(
+        getattr(r, "path", "").startswith("/api/v2/documents") for r in _router.routes
+    )
+    workflow_app.include_router(
+        _router, dependencies=[Depends(reviewer_write_guard)] if _serves_documents else None
+    )
 
 
 # ── Startup ─────────────────────────────────────────────────────────
@@ -175,7 +190,7 @@ async def startup_event():
 
 
 @workflow_app.get("/api")
-async def root():
+def root():
     """API root — endpoint discovery."""
     return {
         "name": "DocuFlow API",

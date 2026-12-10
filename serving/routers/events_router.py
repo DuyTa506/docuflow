@@ -17,6 +17,9 @@ import asyncio
 import json
 import logging
 import select as _select
+import threading
+import time
+from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -31,6 +34,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v2", tags=["events"])
 
 _KEEPALIVE_SECONDS = 15
+_QUEUE_MAX = 1000  # per stream; a client this far behind misses events, not memory
+_RECONNECT_SECONDS = 1.0
 
 
 def _authenticate(token: str, db: Session):
@@ -54,7 +59,13 @@ def _authenticate(token: str, db: Session):
 
 
 def _event_visible_to(payload: dict, user_id: str, role: str, owner_cache: dict) -> bool:
-    """ADMINs see everything; others only tasks on their own documents."""
+    """ADMINs see everything; a REVIEWER tasks on LIBRARY-owned documents; others their own.
+
+    ``owner_cache`` lives for one stream, so one role: it maps a document to its
+    owner's id, or — for a reviewer — to the owner's group.
+    """
+    from services.document_access import REVIEWED_GROUP, REVIEWER
+
     if role == "ADMIN":
         return True
     document_id = payload.get("document_id")
@@ -66,7 +77,12 @@ def _event_visible_to(payload: dict, user_id: str, role: str, owner_cache: dict)
 
         with get_db_manager().session() as db:
             doc = db.query(Document).filter(Document.id == document_id).first()
-            owner_cache[document_id] = doc.user_id if doc else None
+            if role == REVIEWER:
+                owner_cache[document_id] = doc.user.group if doc and doc.user else None
+            else:
+                owner_cache[document_id] = doc.user_id if doc else None
+    if role == REVIEWER:
+        return owner_cache[document_id] == REVIEWED_GROUP
     return owner_cache[document_id] == user_id
 
 
@@ -99,24 +115,126 @@ def _pg_dsn() -> str:
     return settings.database_url.replace("postgresql+psycopg2://", "postgresql://", 1)
 
 
-async def _task_event_stream(user_id: str, role: str):
+def _listen_connection():
     import psycopg2
     import psycopg2.extensions
 
     conn = psycopg2.connect(_pg_dsn())
     conn.set_isolation_level(psycopg2.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
-    owner_cache: dict = {}
-    loop = asyncio.get_running_loop()
+    conn.cursor().execute("LISTEN task_events;")
+    return conn
+
+
+def _offer(queue: asyncio.Queue, item: Optional[dict]) -> None:
     try:
-        cur = conn.cursor()
-        cur.execute("LISTEN task_events;")
-        yield ": connected\n\n"
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        logger.warning("SSE stream %d events behind; dropping one", queue.qsize())
+
+
+class TaskEventHub:
+    """One LISTEN connection on one dedicated thread, shared by every SSE stream.
+
+    Each stream used to park a blocking select() in the default executor, the
+    pool every ``asyncio.to_thread`` shares, so 34 open tabs stalled
+    exports/status for up to 15 s. The hub parses each notification once and
+    fans it out to per-stream queues via ``loop.call_soon_threadsafe``. The
+    thread closes the connection and exits once the last stream has gone.
+    """
+
+    def __init__(
+        self,
+        connect: Optional[Callable] = None,
+        *,
+        idle_check_seconds: float = 5.0,
+    ):
+        self._connect = connect or _listen_connection
+        self._idle_check = idle_check_seconds
+        self._lock = threading.Lock()
+        self._subscribers: dict[asyncio.Queue, asyncio.AbstractEventLoop] = {}
+        self._thread: Optional[threading.Thread] = None
+        self.listening = False
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return self._thread is not None
+
+    @property
+    def subscriber_count(self) -> int:
+        with self._lock:
+            return len(self._subscribers)
+
+    def subscribe(self) -> asyncio.Queue:
+        """A queue of payload dicts; ``None`` means the connection was lost."""
+        queue: asyncio.Queue = asyncio.Queue(maxsize=_QUEUE_MAX)
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            self._subscribers[queue] = loop
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._run, name="sse-task-events", daemon=True
+                )
+                self._thread.start()
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue) -> None:
+        with self._lock:
+            self._subscribers.pop(queue, None)
+
+    def _stop_if_idle(self) -> bool:
+        with self._lock:
+            if self._subscribers:
+                return False
+            self._thread = None
+            self.listening = False
+            return True
+
+    def _set_listening(self, value: bool) -> None:
+        with self._lock:
+            if self._thread is threading.current_thread():
+                self.listening = value
+
+    def _broadcast(self, item: Optional[dict]) -> None:
+        with self._lock:
+            targets = list(self._subscribers.items())
+        for queue, loop in targets:
+            try:
+                loop.call_soon_threadsafe(_offer, queue, item)
+            except RuntimeError:  # that stream's loop is closed
+                pass
+
+    def _run(self) -> None:
+        while not self._stop_if_idle():
+            try:
+                conn = self._connect()
+            except Exception:
+                logger.exception("SSE: could not open the LISTEN connection")
+                self._broadcast(None)
+                time.sleep(_RECONNECT_SECONDS)
+                continue
+            try:
+                self._set_listening(True)
+                if self._pump(conn):
+                    return
+            except Exception:
+                # End the streams: EventSource reconnects and the FE refetches.
+                logger.exception("SSE: LISTEN connection lost")
+                self._broadcast(None)
+            finally:
+                self._set_listening(False)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _pump(self, conn) -> bool:
+        """Relay notifications until nobody listens (True) or the connection fails."""
         while True:
-            ready = await loop.run_in_executor(
-                None, _select.select, [conn], [], [], _KEEPALIVE_SECONDS
-            )
-            if not ready[0]:
-                yield ": keepalive\n\n"
+            ready, _, _ = _select.select([conn], [], [], self._idle_check)
+            if not ready:
+                if self._stop_if_idle():
+                    return True
                 continue
             conn.poll()
             while conn.notifies:
@@ -125,18 +243,43 @@ async def _task_event_stream(user_id: str, role: str):
                     payload = json.loads(note.payload)
                 except (ValueError, TypeError):
                     continue
-                if _event_visible_to(payload, user_id, role, owner_cache):
-                    public = _sanitize_event(payload)
-                    yield f"event: task\ndata: {json.dumps(public, ensure_ascii=False)}\n\n"
+                if isinstance(payload, dict):
+                    self._broadcast(payload)
+
+
+_hub = TaskEventHub()
+
+
+async def _visible(payload: dict, user_id: str, role: str, owner_cache: dict) -> bool:
+    document_id = payload.get("document_id")
+    if role != "ADMIN" and document_id and document_id not in owner_cache:
+        # A document's first event costs an owner lookup: keep it off the loop.
+        return await asyncio.to_thread(_event_visible_to, payload, user_id, role, owner_cache)
+    return _event_visible_to(payload, user_id, role, owner_cache)
+
+
+async def _task_event_stream(user_id: str, role: str):
+    queue = _hub.subscribe()
+    owner_cache: dict = {}
+    try:
+        yield ": connected\n\n"
+        while True:
+            try:
+                payload = await asyncio.wait_for(queue.get(), _KEEPALIVE_SECONDS)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if payload is None:
+                return  # LISTEN connection lost; the client reconnects
+            if await _visible(payload, user_id, role, owner_cache):
+                public = _sanitize_event(payload)
+                yield f"event: task\ndata: {json.dumps(public, ensure_ascii=False)}\n\n"
     finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
+        _hub.unsubscribe(queue)
 
 
 @router.get("/events")
-async def task_events(
+def task_events(
     token: str = Query(..., description="JWT access token"),
     db: Session = Depends(get_db),
 ):

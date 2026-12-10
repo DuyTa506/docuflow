@@ -43,13 +43,13 @@ def _state() -> CtdtCatalogResponse:
 
 
 @router.get("/api/v2/catalog/ctdt", response_model=CtdtCatalogResponse)
-async def get_ctdt_catalog(_user: User = Depends(get_current_user)):
+def get_ctdt_catalog(_user: User = Depends(get_current_user)):
     """Read the CTĐT catalog currently in effect."""
     return _state()
 
 
 @router.put("/api/v2/catalog/ctdt", response_model=CtdtCatalogResponse)
-async def put_ctdt_catalog(
+def put_ctdt_catalog(
     catalog: dict = Body(..., description="Object keyed by undergraduate/master/phd/…"),
     _admin: User = Depends(require_role("ADMIN")),
 ):
@@ -62,7 +62,7 @@ async def put_ctdt_catalog(
 
 
 @router.delete("/api/v2/catalog/ctdt", response_model=CtdtCatalogResponse)
-async def delete_ctdt_catalog(_admin: User = Depends(require_role("ADMIN"))):
+def delete_ctdt_catalog(_admin: User = Depends(require_role("ADMIN"))):
     """Remove the uploaded catalog so the bundled one applies again (ADMIN)."""
     clear_catalog()
     return _state()

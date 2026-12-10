@@ -36,7 +36,7 @@ _renderer = DigestRenderer()
 
 
 @router.post("/{document_id}/digest")
-async def get_digest(
+def get_digest(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -59,7 +59,7 @@ async def get_digest(
 
 
 @router.patch("/{document_id}/digest")
-async def edit_digest(
+def edit_digest(
     document_id: str,
     body: dict = Body(
         ...,
@@ -94,7 +94,7 @@ def _document_or_404(document_id: str, db: Session) -> Document:
 
 
 @router.get("/{document_id}/digest/admin")
-async def get_digest_admin(
+def get_digest_admin(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -105,7 +105,7 @@ async def get_digest_admin(
 
 
 @router.put("/{document_id}/digest/admin")
-async def set_digest_admin(
+def set_digest_admin(
     document_id: str,
     body: dict = Body(..., description="reviewer / reviewer_approved / entry_date"),
     db: Session = Depends(get_db),
@@ -141,7 +141,7 @@ def _termbase_view(doc: Document) -> dict:
 
 
 @router.get("/{document_id}/digest/termbase")
-async def get_digest_termbase(
+def get_digest_termbase(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -152,7 +152,7 @@ async def get_digest_termbase(
 
 
 @router.put("/{document_id}/digest/termbase")
-async def set_digest_termbase(
+def set_digest_termbase(
     document_id: str,
     body: dict = Body(..., description='{"termbase": [{"src", "vi", "en"}]}'),
     db: Session = Depends(get_db),
@@ -175,7 +175,7 @@ async def set_digest_termbase(
 
 
 @router.get("/{document_id}/digest/kind")
-async def get_digest_kind(
+def get_digest_kind(
     document_id: str,
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
@@ -195,7 +195,7 @@ async def get_digest_kind(
 
 
 @router.put("/{document_id}/digest/kind")
-async def set_digest_kind(
+def set_digest_kind(
     document_id: str,
     body: dict = Body(..., description='{"doc_kind": "book" | "proceedings" | null}'),
     db: Session = Depends(get_db),
@@ -241,7 +241,7 @@ async def download_digest(
     The file follows the official 'Mau Tong thuat Book' template.
     Sections that haven't been processed yet are left blank with a note.
     """
-    get_authorized_document(document_id, _user, db)
+    await asyncio.to_thread(get_authorized_document, document_id, _user, db)
 
     try:
         key, filename, media_type, data = await asyncio.to_thread(
