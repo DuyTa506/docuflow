@@ -150,9 +150,9 @@ Units: `deploy/docuflow-infra.service` (docker: postgres/minio/temporal), `docuf
 
 **Tier 2 — Docker (API + worker in containers):**
 ```bash
-# Merge deploy/docker.env.example into .env (host GPU via host.docker.internal)
+# Merge deploy/docker.env.example into .env (app services use network_mode: host; every dependency on 127.0.0.1)
 docker compose --profile app up -d --build   # infra + api + worker; restart: unless-stopped
 bash deploy/install-docker-autostart.sh      # systemd → compose --profile app on boot
 bash deploy/check-backend.sh --docker
 ```
-GPU OCR (vLLM :8000) and pipeline LLM (llama :5011) stay on the **host** in both tiers.
+GPU OCR (vLLM :8000) and pipeline LLM (llama :5011) stay on the **host** in both tiers. They listen on 127.0.0.1 only, hence host networking; the app profile replaces the systemd backend/worker units — don't run both.
