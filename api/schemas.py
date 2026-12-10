@@ -83,6 +83,20 @@ class RegisterRequest(BaseModel):
     )
 
 
+class SetRoleRequest(BaseModel):
+    """ADMIN sets a user's role. REVIEWER = "Hiệu đính, phê duyệt" (LIBRARY group only)."""
+
+    role: Literal["MEMBER", "REVIEWER", "ADMIN"]
+
+
+class AdminUpdateUserRequest(BaseModel):
+    """ADMIN edits another user's profile. Omitted fields stay as they are."""
+
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    group: Optional[Literal["TEACHER", "LIBRARY"]] = None
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -235,6 +249,8 @@ class DocumentTextResponse(BaseModel):
     normalized_content: Optional[str] = None
     truncated: bool = False
     total_pages: Optional[int] = None
+    page_from: Optional[int] = None
+    page_to: Optional[int] = None
 
 
 class PageResponse(BaseModel):
@@ -262,6 +278,8 @@ class TranslationResponse(BaseModel):
     status: str
     truncated: bool = False
     total_pages: Optional[int] = None
+    page_from: Optional[int] = None
+    page_to: Optional[int] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

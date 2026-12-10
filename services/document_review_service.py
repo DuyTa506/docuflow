@@ -7,15 +7,17 @@ document keeps the library's record id so the next push updates that record.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from data.db_models import Document
+from data.db_models import Document, IntegrationClient, User
 
 PENDING, APPROVED = "PENDING", "APPROVED"
 NOT_SYNCED, SYNCED = "NOT_SYNCED", "SYNCED"
+# `reviewed_at` is stored in UTC; the digest's "Ngày nhập CSDL" is a Vietnamese date (no DST).
+_VN_OFFSET = timedelta(hours=7)
 
 
 class ReviewRefused(ValueError):
@@ -60,6 +62,40 @@ def set_approved(db: Session, doc: Document, user, *, approved: bool) -> dict:
         doc.review_status, doc.reviewed_by, doc.reviewed_at = PENDING, None, None
     db.commit()
     return status_view(doc)
+
+
+def _display_name(user: Optional[User]) -> str:
+    if user is None:
+        return ""
+    return (user.full_name or "").strip() or user.username
+
+
+def approval_admin_values(db: Session, doc: Document) -> dict:
+    """What an approval says in the digest's "Thông tin quản trị CSDL" block.
+
+    Empty while the document is a draft. Once approved: the summariser
+    (`reviewer`) is the document's owner — left empty for a document that came
+    in through the library integration, whose owner is a service account — the
+    reviewer (`reviewer_approved`) is whoever approved it, and the entry date is
+    the approval date. Derived at assembly, never stored, so an unapprove clears it.
+    """
+    if getattr(doc, "review_status", None) != APPROVED:
+        return {}
+    owner = db.get(User, doc.user_id) if doc.user_id else None
+    from_integration = (
+        owner is not None
+        and db.query(IntegrationClient.id)
+        .filter(IntegrationClient.service_user_id == owner.id)
+        .first()
+        is not None
+    )
+    approver = db.get(User, doc.reviewed_by) if doc.reviewed_by else None
+    approved_at = doc.reviewed_at + _VN_OFFSET if doc.reviewed_at else None
+    return {
+        "reviewer": "" if from_integration else _display_name(owner),
+        "reviewer_approved": _display_name(approver),
+        "entry_date": approved_at.strftime("%d/%m/%Y") if approved_at else "",
+    }
 
 
 def mark_synced(db: Session, doc: Document, library_record_id: Optional[str]) -> dict:

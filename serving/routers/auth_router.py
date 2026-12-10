@@ -8,6 +8,7 @@ PATCH /api/v2/auth/me
 PUT   /api/v2/auth/me/password
 POST  /api/v2/auth/approve/{user_id}
 GET   /api/v2/auth/users?q=...          — list / search by username (partial)
+PUT   /api/v2/auth/users/{user_id}/role — set MEMBER / REVIEWER / ADMIN (ADMIN)
 DELETE /api/v2/auth/users/{user_id}    — delete user (ADMIN)
 """
 
@@ -18,9 +19,11 @@ from sqlalchemy.orm import Session
 
 from api.dependencies import get_current_user, get_db, require_role
 from api.schemas import (
+    AdminUpdateUserRequest,
     ChangePasswordRequest,
     LoginRequest,
     RegisterRequest,
+    SetRoleRequest,
     TokenResponse,
     UpdateProfileRequest,
     UserResponse,
@@ -51,7 +54,7 @@ def _to_user_response(user: User) -> UserResponse:
 
 
 @router.post("/register", response_model=UserResponse, status_code=201)
-async def register(body: RegisterRequest, db: Session = Depends(get_db)):
+def register(body: RegisterRequest, db: Session = Depends(get_db)):
     """Register a new user. Accounts start PENDING_APPROVAL until an admin activates them."""
     try:
         user = _auth.register_user(
@@ -73,7 +76,7 @@ async def register(body: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
+def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
     """Authenticate and receive a JWT access token."""
     client = request.client.host if request.client else "unknown"
     wait = login_limiter.retry_after(client, body.username)
@@ -104,7 +107,7 @@ async def login(request: Request, body: LoginRequest, db: Session = Depends(get_
 
 
 @router.get("/me", response_model=UserResponse)
-async def me(user: User = Depends(get_current_user)):
+def me(user: User = Depends(get_current_user)):
     """Return the current authenticated user profile."""
     return _to_user_response(user)
 
@@ -113,7 +116,7 @@ async def me(user: User = Depends(get_current_user)):
 
 
 @router.patch("/me", response_model=UserResponse)
-async def update_profile(
+def update_profile(
     body: UpdateProfileRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -130,7 +133,7 @@ async def update_profile(
 
 
 @router.put("/me/password", status_code=204)
-async def change_password(
+def change_password(
     body: ChangePasswordRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -147,7 +150,7 @@ async def change_password(
 
 
 @router.post("/approve/{user_id}", response_model=UserResponse)
-async def approve_user(
+def approve_user(
     user_id: str,
     db: Session = Depends(get_db),
     _admin: User = Depends(require_role("ADMIN")),
@@ -165,7 +168,7 @@ async def approve_user(
 
 
 @router.get("/users", response_model=list[UserResponse])
-async def list_users(
+def list_users(
     q: Optional[str] = Query(
         None,
         min_length=1,
@@ -177,6 +180,54 @@ async def list_users(
     """List all users, or search by username when ``q`` is provided (ADMIN only)."""
     users = _auth.list_users(db, username=q)
     return [_to_user_response(u) for u in users]
+
+
+# ── Set role (ADMIN) ────────────────────────────────────────────────
+
+
+@router.put("/users/{user_id}/role", response_model=UserResponse)
+def set_user_role(
+    user_id: str,
+    body: SetRoleRequest,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_role("ADMIN")),
+):
+    """Grant or revoke a role (ADMIN only). REVIEWER is for LIBRARY accounts only.
+
+    The user's token keeps the old role claim until they log in again; the API
+    itself reads the role from the database on every request.
+    """
+    try:
+        user = _auth.set_role(db, user_id, body.role, requesting_user_id=admin.id)
+    except ValueError as exc:
+        msg = str(exc)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
+    return _to_user_response(user)
+
+
+# ── Edit another user (ADMIN) ───────────────────────────────────────
+
+
+@router.patch("/users/{user_id}", response_model=UserResponse)
+def admin_update_user(
+    user_id: str,
+    body: AdminUpdateUserRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_role("ADMIN")),
+):
+    """Edit a user's full name, email or group (ADMIN only). Role: PUT .../role."""
+    try:
+        user = _auth.admin_update_user(
+            db, user_id, full_name=body.full_name, email=body.email, group=body.group
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=400, detail=msg)
+    return _to_user_response(user)
 
 
 # ── Delete user (ADMIN) ─────────────────────────────────────────────

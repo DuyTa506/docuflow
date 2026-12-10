@@ -39,16 +39,17 @@ class TestNormalize:
 
 
 class TestAssemblePopulatesTheBlock:
-    def _assemble(self, digest_admin):
+    def _assemble(self, digest_admin, bibliographic=None, termbase=None):
         doc = SimpleNamespace(
             id="DOC_001",
             title="T",
             source_language="vi",
             original_filename="t.pdf",
             total_pages=10,
-            bibliographic_metadata=None,
+            bibliographic_metadata=bibliographic,
             usage_scope=None,
             digest_admin=digest_admin,
+            termbase=termbase,
         )
         db = MagicMock()
         query = db.query.return_value.filter.return_value
@@ -82,3 +83,18 @@ class TestAssemblePopulatesTheBlock:
         digest = self._assemble(None)
 
         assert digest.reviewer == ""
+
+    def test_a_termbase_term_is_not_title_cased_inside_the_title(self):
+        """ "Applications of Power Electronics (Ứng dụng của Điện tử công suất)"."""
+        digest = self._assemble(
+            None,
+            bibliographic={
+                "title_display": "Applications of Power Electronics "
+                "(Ứng dụng của Điện tử công suất)"
+            },
+            termbase={"Power Electronics": {"vi": "Điện tử công suất", "en": "Power Electronics"}},
+        )
+
+        assert digest.bibliographic["title_display"] == (
+            "Applications of Power Electronics (Ứng dụng của điện tử công suất)"
+        )

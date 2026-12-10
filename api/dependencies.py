@@ -10,13 +10,14 @@ Provides reusable dependencies for:
 
 from typing import Callable, Generator, Optional
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
 from config.settings import settings
 from data.database import get_db_manager
 from data.db_models import Document, Task, User
+from services.document_access import REVIEWER, can_see, reviewer_may_call, visible_documents
 
 # OAuth2 scheme — token URL matches the login endpoint
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v2/auth/login", auto_error=False)
@@ -38,12 +39,15 @@ def get_db() -> Generator:
 # ── Authentication dependencies ─────────────────────────────────────
 
 
-async def get_current_user(
+def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
     """
     Decode JWT and return the authenticated User.
+
+    Plain ``def``: FastAPI runs it in the threadpool, so the users-table lookup
+    on every request never blocks the event loop.
 
     Raises 401 if token is missing / invalid / user not found.
     """
@@ -89,13 +93,13 @@ async def get_current_user(
 
 
 def get_authorized_document(document_id: str, user: User, db: Session) -> Document:
-    """Return document if it exists and the user may access it (owner or ADMIN)."""
+    """Return document if it exists and the user may access it (services/document_access)."""
     from data.repositories import DocumentRepository
 
     doc = DocumentRepository(db).get(document_id)
     if not doc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
-    if user.role != "ADMIN" and doc.user_id != user.id:
+    if not can_see(user, doc):
         # Same answer as a missing document: a 403 would confirm that the id exists
         # and let anyone enumerate other users' documents.
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
@@ -127,9 +131,9 @@ def list_authorized_tasks(
     if document_id:
         get_authorized_document(document_id, user, db)
         query = query.filter(Task.document_id == document_id)
-    elif user.role != "ADMIN":
+    elif visible_documents(user) is not None:
         query = query.join(Document, Task.document_id == Document.id).filter(
-            Document.user_id == user.id
+            visible_documents(user)
         )
     tasks = query.order_by(Task.created_at.desc()).all()
     from services.task_manager import TaskManager
@@ -162,6 +166,20 @@ def require_role(*roles: str) -> Callable:
         return user
 
     return _check_role
+
+
+async def reviewer_write_guard(request: Request, user: User = Depends(get_current_user)) -> None:
+    """Refuse a reviewer every document write except the digest, approval and library push.
+
+    Mounted on every ``/api/v2/documents`` router (serving/workflow_api.py), so a
+    new write route is closed to reviewers until it is added to the allow-list.
+    """
+    route = request.scope.get("route")
+    if user.role == REVIEWER and not reviewer_may_call(request.method, getattr(route, "path", "")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Người hiệu đính chỉ được sửa tổng thuật và phê duyệt",
+        )
 
 
 # ── LLM client dependency ───────────────────────────────────────────
