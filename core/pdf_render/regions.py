@@ -447,6 +447,122 @@ def _passthrough_text_on_figures(regions: list[Region]) -> None:
             r.passthrough = True
 
 
+# A caption on the source page: "Figure 3.", "Fig. 2-1", "Table 1:", "Рис. 1.1.", and its number.
+_NUMBERED_CAPTION_RE = re.compile(
+    r"^\W*(?:figure|fig\.?|table|tab\.?|hình|bảng|рис\.?|рисунок|табл\.?|таблица)"
+    r"\s*(\d+(?:[.\-–]\d+)*)",
+    re.IGNORECASE,
+)
+# How far a caption may sit from its figure, and the leading between its own lines.
+CAPTION_GAP_PT = 36.0
+CAPTION_LINE_GAP_PT = 4.0
+
+
+def _carried_caption(region: Region) -> str:
+    """The caption a figure or table carries in its text ("" when it has none). A table's
+    caption is what comes before the table itself."""
+    text = re.split(r"<table", region.text or "", maxsplit=1, flags=re.IGNORECASE)[0]
+    lines: list[str] = []
+    for line in text.splitlines():
+        if region.role == "table" and line.lstrip().startswith("|"):
+            break
+        lines.append(line.strip())
+    caption = re.sub(r"\*\*|__", "", " ".join(ln for ln in lines if ln)).strip()
+    return caption if _NUMBERED_CAPTION_RE.match(caption) else ""
+
+
+def _join_row_pieces(lines: list[tuple[Rect, str]]) -> list[tuple[Rect, str]]:
+    """Join the pieces of one printed line: "Figure 5." and its text come as two lines."""
+    out: list[tuple[Rect, str]] = []
+    for rect, text in sorted(lines, key=lambda ln: (round(ln[0].y0), ln[0].x0)):
+        if out and not _NUMBERED_CAPTION_RE.match(text):
+            prev, prev_text = out[-1]
+            gap = rect.x0 - prev.x1
+            if prev.y_overlap_ratio(rect) >= 0.6 and 0 <= gap <= 1.5 * prev.height:
+                out[-1] = (prev.union(rect), f"{prev_text} {text}")
+                continue
+        out.append((rect, text))
+    return out
+
+
+def add_source_captions(regions: list[Region], lines: Iterable[tuple]) -> list[Region]:
+    """Give a figure's or table's caption its place on the page.
+
+    Docling folds a caption into its figure or table: the element holds the caption's text,
+    but its box stops at the artwork, so the source caption stayed on the page untranslated
+    (Applications of Power Electronics p.120). ``lines`` are the source page's text lines as
+    ``(x0, y0, x1, y1, text)``. A numbered caption line at the figure's edge that no other
+    region covers, with the lines that continue it, becomes a caption region holding the
+    carried text.
+    """
+    text_lines = _join_row_pieces(
+        [(Rect(*ln[:4]), str(ln[4]).strip()) for ln in lines if str(ln[4]).strip()]
+    )
+
+    def free(rect: Rect, owner: Optional[Region] = None) -> bool:
+        return not any(
+            rect.intersection_over_self(o.bbox) >= 0.5 for o in regions if o is not owner
+        ) and not any(rect.intersection_over_self(a.bbox) >= 0.5 for a in added)
+
+    added: list[Region] = []
+    for r in regions:
+        if r.role not in {"figure", "table"}:
+            continue
+        caption = _carried_caption(r)
+        if not caption:
+            continue
+        number = _NUMBERED_CAPTION_RE.match(caption).group(1)
+        best: Optional[tuple[float, Rect]] = None
+        for rect, text in text_lines:
+            m = _NUMBERED_CAPTION_RE.match(text)
+            if not m or m.group(1) != number or rect.x_overlap_ratio(r.bbox) < 0.5:
+                continue
+            gap = max(rect.y0 - r.bbox.y1, r.bbox.y0 - rect.y1)
+            # A loose figure box may run into its caption's first line, never past it.
+            if -rect.height <= gap <= CAPTION_GAP_PT and free(rect, owner=r):
+                if best is None or gap < best[0]:
+                    best = (gap, rect)
+        if best is None:
+            continue
+        rect = best[1]
+        grown = True
+        while grown:  # the caption's further lines, down to the next caption or region
+            grown = False
+            for other, text in text_lines:
+                step = other.y0 - rect.y1
+                if not -other.height / 2 <= step <= CAPTION_LINE_GAP_PT:
+                    continue
+                if other.x_overlap_ratio(rect) < 0.5 or _NUMBERED_CAPTION_RE.match(text):
+                    continue
+                if free(other):
+                    rect, grown = rect.union(other), True
+        if rect.y0 < r.bbox.y1 and rect.y1 > r.bbox.y0:
+            # Keep the source caption's glyphs out of the figure's protected area.
+            below = rect.cy > r.bbox.cy
+            r.extra["reserved_bbox"] = Rect(
+                r.bbox.x0,
+                r.bbox.y0 if below else max(r.bbox.y0, rect.y1),
+                r.bbox.x1,
+                min(r.bbox.y1, rect.y0) if below else r.bbox.y1,
+            )
+        added.append(
+            Region(
+                id=f"{r.id}_caption",
+                label="caption",
+                role="caption",
+                text=caption,
+                bbox=rect,
+                column_index=r.column_index,
+                source=r.source,
+                sequence_order=r.sequence_order,
+                page_number=r.page_number,
+            )
+        )
+    if not added:
+        return regions
+    return sorted(regions + added, key=lambda r: (r.bbox.y0, r.bbox.x0, r.sequence_order))
+
+
 def _drop_contained_regions(regions: list[Region]) -> list[Region]:
     kept: list[Region] = []
     for r in regions:

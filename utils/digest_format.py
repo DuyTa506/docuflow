@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from utils.math_omml import inline_math_to_plain
+
 # The digest template renders into Word paragraphs, which have no markdown.
 # Anything the model emitted as markdown used to appear as literal characters.
 _MD_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]*", flags=re.MULTILINE)
@@ -28,7 +30,8 @@ def plain_text(text: str | None) -> str:
     out = _MD_HEADING_TAIL_RE.sub("", out)
     out = _MD_BOLD_RE.sub(lambda m: m.group(1) or m.group(2) or "", out)
     out = _MD_CODE_RE.sub(r"\1", out)
-    return out.strip()
+    # Titles land in plain template fields, which cannot hold a Word equation.
+    return inline_math_to_plain(out.strip())
 
 
 def strip_block_markdown(text: str | None) -> str:
@@ -228,7 +231,7 @@ def collapse_bilingual_display(display: str | None) -> str:
     form is handled; anything with more parentheses is left alone rather than
     guessed at.
     """
-    text = _WS.sub(" ", str(display or "")).strip()
+    text = inline_math_to_plain(_WS.sub(" ", str(display or "")).strip())
     match = _BILINGUAL_DISPLAY_RE.match(text)
     if not match:
         return text
@@ -379,7 +382,7 @@ def join_catalog_items(items: list[str]) -> str:
     """Join CTĐT / NNC list for template field."""
     if not items:
         return ""
-    return "; ".join(str(x).strip() for x in items if str(x).strip())
+    return "; ".join(inline_math_to_plain(str(x).strip()) for x in items if str(x).strip())
 
 
 def is_chapter_schema(details: dict | None) -> bool:

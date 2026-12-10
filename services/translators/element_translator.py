@@ -8,6 +8,8 @@ from config.settings import settings
 from core.pageindex.enrichment.translator import StructuredTranslator
 from services.translators._parallel import ProgressCallback, run_parallel
 from services.translators.figure_text import FIGURE_LABELS
+from utils.markdown_docx import _IMAGE_LABELS as _CAPTIONED_LABELS
+from utils.markdown_docx import _IMG_PLACEHOLDER_RE
 from utils.translation_elements import (
     flatten_translated_elements,
     is_heading_label,
@@ -51,6 +53,10 @@ class ElementTranslator:
             out = await self.figure_text.translate(out)
 
         if should_skip_label(label) or not source_text:
+            # A figure's text is its caption: translated like BlockTranslator does.
+            captioned = label.lower() in _CAPTIONED_LABELS
+            if source_text and captioned and not _IMG_PLACEHOLDER_RE.match(source_text):
+                out["text_content"] = await self.translator.translate_title(source_text)
             return out
         if is_heading_label(label):
             out["text_content"] = await self.translator.translate_title(source_text)

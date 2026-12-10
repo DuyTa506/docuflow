@@ -63,30 +63,54 @@ def domain_clause(profile: Any) -> str:
     )
 
 
-def parse_termbase(rows: Any) -> Dict[str, Dict[str, str]]:
-    """``[{"src","vi","en"}]`` → ``{src: {"vi","en"}}``; rows that translate nothing are dropped."""
-    termbase: Dict[str, Dict[str, str]] = {}
+def parse_termbase(rows: Any) -> Dict[str, Dict[str, Any]]:
+    """``[{"src","vi","en"}]`` → ``{src: {"vi","en"}}``. A row whose Vietnamese is the
+    source term itself says "leave it untranslated" (a name, or a term Vietnamese has no
+    settled word for) and is kept with ``keep``."""
+    termbase: Dict[str, Dict[str, Any]] = {}
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
         src = str(row.get("src") or "").strip()
         vi = str(row.get("vi") or "").strip()
-        if not src or not vi or src.casefold() == vi.casefold():
+        if not src or not vi:
             continue
         termbase[src] = {"vi": vi, "en": str(row.get("en") or "").strip() or src}
+        if src.casefold() == vi.casefold():
+            termbase[src]["keep"] = True
+        alt = [str(a).strip() for a in row.get("alt") or [] if str(a).strip()]
+        if alt:
+            termbase[src]["alt"] = alt
     return termbase
 
 
 def merge_termbase(
-    existing: Any, generated: Dict[str, Dict[str, str]]
-) -> Dict[str, Dict[str, str]]:
-    """The term table after a rerun: entries already there win, new terms are added.
+    existing: Any, generated: Dict[str, Dict[str, Any]]
+) -> Dict[str, Dict[str, Any]]:
+    """The term table after a rerun: a row a person wrote wins, generated rows are
+    regenerated, new terms are added.
 
-    A correction made through the API must outlive the next pipeline run, and a fresh
-    model answer is no more trustworthy than the one it would replace.
+    A correction made through the API (a row without ``origin``) must outlive the next
+    pipeline run; a row the dictionary or the model produced (``origin`` set) is
+    replaced, so a better dictionary reaches documents already processed.
     """
-    kept = existing if isinstance(existing, dict) else {}
+    kept = {
+        src: row
+        for src, row in (existing if isinstance(existing, dict) else {}).items()
+        if isinstance(row, dict) and not row.get("origin")
+    }
     return {**generated, **kept}
+
+
+def termbase_forms(termbase: Any) -> Dict[str, List[str]]:
+    """``{source term: [Vietnamese, accepted alternatives...]}`` for checking a translation."""
+    if not isinstance(termbase, dict):
+        return {}
+    return {
+        src: [v["vi"], *[a for a in v.get("alt") or [] if isinstance(a, str) and a]]
+        for src, v in termbase.items()
+        if isinstance(v, dict) and v.get("vi")
+    }
 
 
 def termbase_glossary(termbase: Any) -> Dict[str, str]:
@@ -96,9 +120,17 @@ def termbase_glossary(termbase: Any) -> Dict[str, str]:
     return {src: v["vi"] for src, v in termbase.items() if isinstance(v, dict) and v.get("vi")}
 
 
-def translation_glossary(keyword_displays: Any, termbase: Any) -> Dict[str, str]:
+def translation_glossary(
+    keyword_displays: Any, termbase: Any, bibliographic: Any = None
+) -> Dict[str, str]:
     """Glossary for translating the document: the keywords' renderings, then the termbase
-    over them — it is the one place a term's Vietnamese is decided."""
+    over them — it is the one place a term's Vietnamese is decided. The book's own title
+    reads as the digest names it, so the cover and the digest agree."""
     from utils.glossary import parse_glossary
 
-    return {**parse_glossary(keyword_displays), **termbase_glossary(termbase)}
+    glossary = {**parse_glossary(keyword_displays), **termbase_glossary(termbase)}
+    meta = bibliographic if isinstance(bibliographic, dict) else {}
+    title, title_vi = (str(meta.get(k) or "").strip() for k in ("title_original", "title_vi"))
+    if title and title_vi and title.casefold() != title_vi.casefold():
+        glossary[title] = title_vi
+    return glossary

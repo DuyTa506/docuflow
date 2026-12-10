@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Optional
@@ -10,6 +11,7 @@ from typing import Any, Iterable, Literal, Optional
 from core.constants import SCAN_LIKE_PAGE_TYPES
 from core.pdf_render.cleaner import (
     inpaint_scan_image,
+    probe_text_style,
     redact_native_text,
     translatable_and_reserved,
 )
@@ -30,6 +32,7 @@ from core.pdf_render.quality import (
 )
 from core.pdf_render.regions import (
     FIGURE_LABELS,
+    add_source_captions,
     build_page_scene,
     page_meta_from_row,
 )
@@ -39,6 +42,7 @@ from core.pdf_render.text_layout import (
     FittedText,
     expand_rect_in_column,
     fit_textbox,
+    wrap_words,
 )
 from utils.image_utils import encode_scan_jpeg
 from utils.math_omml import inline_math_to_plain
@@ -159,7 +163,7 @@ def _draw_table(page, rect: Rect, text: str, fontfile: Optional[str]) -> Optiona
         inner = Rect(cell.x0 + 2, cell.y0 + 2, cell.x1 - 2, cell.y1 - 2)
         if inner.width < 2 or inner.height < 2:
             continue
-        body = (cell_text or "").strip()
+        body = inline_math_to_plain((cell_text or "").strip())
         if not body:
             continue
         fitted = fit_textbox(
@@ -185,10 +189,12 @@ def _draw_table(page, rect: Rect, text: str, fontfile: Optional[str]) -> Optiona
     )
 
 
-def _font_kwargs(fontfile: Optional[str], *, fontsize: float, visible: bool) -> dict[str, Any]:
+def _font_kwargs(
+    fontfile: Optional[str], *, fontsize: float, visible: bool, color=(0, 0, 0)
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {
         "fontsize": fontsize,
-        "color": (0, 0, 0),
+        "color": color,
         "overlay": True,
     }
     if not visible:
@@ -210,6 +216,7 @@ def _write_fitted_lines(
     *,
     visible: bool = True,
     align: int = 0,
+    color=(0, 0, 0),
 ) -> None:
     """Paint pre-wrapped lines with insert_text.
 
@@ -218,7 +225,7 @@ def _write_fitted_lines(
     """
     if not fitted.lines or rect.width < 2 or rect.height < 2:
         return
-    kwargs = _font_kwargs(fontfile, fontsize=fitted.fontsize, visible=visible)
+    kwargs = _font_kwargs(fontfile, fontsize=fitted.fontsize, visible=visible, color=color)
     y = rect.y0 + fitted.fontsize * 0.92
     max_y = rect.y1 - 0.4
     lh = fitted.line_height or fitted.fontsize * 1.28
@@ -295,6 +302,27 @@ def _render_source_page_jpeg(src_page) -> bytes:
     return pix.tobytes("jpeg", jpg_quality=settings.layout_pdf_export_jpeg_quality)
 
 
+# A searchable scan draws its glyphs as one page-sized image over (or under) an OCR
+# text layer. Redacting that layer leaves every visible glyph in place, so such a page
+# is cleaned like a scan.
+_RASTER_PAGE_COVER = 0.9
+
+
+def _is_raster_page(src_page) -> bool:
+    import fitz
+
+    page_area = abs(src_page.rect) or 1.0
+    try:
+        infos = src_page.get_image_info()
+    except Exception:
+        logger.debug("image info unavailable on page %s", src_page.number, exc_info=True)
+        return False
+    return any(
+        abs(fitz.Rect(info["bbox"]) & src_page.rect) / page_area >= _RASTER_PAGE_COVER
+        for info in infos
+    )
+
+
 def _scene_for_page(
     page_number: int,
     elements_by_page: dict[int, list],
@@ -357,6 +385,146 @@ def _draw_passthrough(
     return None
 
 
+# Growing a box into blank paper keeps the text at a reading size: try it before
+# shrinking below this.
+READABLE_PT = 9.5
+# How far a box may grow into blank paper, × its own height.
+GROW_RATIO = 4.0
+# Leading tried before the font goes down further: "compress into the old block".
+TIGHT_LEADING = 1.1
+_INK_DPI = 36
+
+
+def _ink_map(page):
+    """Dark pixels of the page as it stands (background, artwork, figures), before
+    the translated text is drawn: blank paper is where a box may grow."""
+    try:
+        import numpy as np
+
+        pix = page.get_pixmap(dpi=_INK_DPI, colorspace="gray", annots=False)
+        gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)
+        return gray[:, : pix.width] < 200, pix.width / max(page.rect.width, 1.0)
+    except Exception:
+        logger.debug("ink map failed", exc_info=True)
+        return None, 1.0
+
+
+def _artwork_below(ink, scale: float, rect: Rect, page_h: float) -> Optional[Rect]:
+    """The first inked row under ``rect`` across its width, as a neighbour to stop at."""
+    if ink is None:
+        return None
+    x0, x1 = max(0, int(rect.x0 * scale)), min(ink.shape[1], int(rect.x1 * scale) + 1)
+    y = int(rect.y1 * scale) + 1
+    while y < ink.shape[0]:
+        if ink[y, x0:x1].sum() > 1:
+            return Rect(rect.x0, y / scale, rect.x1, y / scale + 1.0)
+        y += 1
+    return None
+
+
+def _fit_region(text, region, scene, font, ink, scale, *, min_pt, max_pt):
+    """Fit a translated block: into its own box if it reads well there; else grow it
+    down into blank paper (never past artwork or the next block); else tighten the
+    leading; only then shrink to ``min_pt``. Returns (rect, fitted)."""
+    rect = region.bbox
+    fitted = fit_textbox(text, rect, font, min_pt=min_pt, max_pt=max_pt)
+    if not fitted.overflow and fitted.fontsize >= min(READABLE_PT, max_pt) - 0.05:
+        return rect, fitted
+    comfortable = min(max_pt, 10.0)
+    lines = wrap_words(text, font, comfortable, max(rect.width - 2.0, 1.0))
+    neighbors = _neighbors_for(region, scene)
+    art = _artwork_below(ink, scale, rect, scene.meta.height)
+    if art is not None:
+        neighbors.append(art)
+    grown = expand_rect_in_column(
+        rect,
+        needed_height=len(lines) * comfortable * 1.28 + 2.0,
+        page_h=scene.meta.height,
+        neighbors=neighbors,
+        max_ratio=GROW_RATIO,
+    )
+    if grown.height > rect.height + 0.5:
+        bigger = fit_textbox(text, grown, font, min_pt=min_pt, max_pt=max_pt)
+        if len(bigger.overflow) < len(fitted.overflow) or (
+            not bigger.overflow and bigger.fontsize > fitted.fontsize
+        ):
+            rect, fitted = grown, bigger
+    if fitted.overflow or fitted.fontsize < READABLE_PT - 1.0:
+        tight = fit_textbox(
+            text, rect, font, min_pt=min_pt, max_pt=max_pt, line_height_ratio=TIGHT_LEADING
+        )
+        if len(tight.overflow) < len(fitted.overflow) or (
+            not tight.overflow and tight.fontsize > fitted.fontsize + 0.25
+        ):
+            fitted = tight
+    return rect, fitted
+
+
+_MD_EMPHASIS_RE = re.compile(r"(\*\*|__)(.+?)\1", re.S)
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
+# The largest a translated block may be drawn, whatever its source size.
+MAX_SOURCE_PT = 48.0
+
+
+def _plain(text: str) -> str:
+    """Markdown emphasis and heading markers are not printed ("**SỰ THAY ĐỔI**")."""
+    return _MD_HEADING_RE.sub("", _MD_EMPHASIS_RE.sub(r"\2", text))
+
+
+def _text_regions(scene: PageScene) -> list[Region]:
+    return [
+        r
+        for r in scene.regions
+        if not r.passthrough and r.role not in {"figure", "table", "equation", "vertical"}
+    ]
+
+
+def _annotate_raster_styles(scene: PageScene, image_bytes: Optional[bytes]) -> None:
+    """Record each block's source colour and size (from the page raster, before its
+    lettering is erased) so the translation is drawn alike: white 36 pt on a cover."""
+    regions = _text_regions(scene)
+    if not image_bytes or not regions:
+        return
+    styles = probe_text_style(
+        image_bytes,
+        [r.bbox for r in regions],
+        page_w=scene.meta.width,
+        page_h=scene.meta.height,
+    )
+    for region, style in zip(regions, styles):
+        if style:
+            region.extra["ink"], region.extra["source_pt"] = style
+
+
+def _annotate_native_styles(scene: PageScene, src_page) -> None:
+    """The same from the source page's text layer: span colours and sizes."""
+    import fitz
+
+    for region in _text_regions(scene):
+        b = region.bbox
+        try:
+            spans = [
+                s
+                for blk in src_page.get_text("dict", clip=fitz.Rect(b.x0, b.y0, b.x1, b.y1))[
+                    "blocks"
+                ]
+                for line in blk.get("lines", [])
+                for s in line["spans"]
+                if s["text"].strip()
+            ]
+        except Exception:
+            continue
+        if not spans:
+            continue
+        weight = {}
+        for sp in spans:
+            weight[sp["color"]] = weight.get(sp["color"], 0) + len(sp["text"])
+        colour = max(weight, key=weight.get)
+        sizes = sorted(sp["size"] for sp in spans for _ in range(len(sp["text"].strip())))
+        region.extra["ink"] = tuple(((colour >> k) & 255) / 255.0 for k in (16, 8, 0))
+        region.extra["source_pt"] = float(sizes[len(sizes) // 2])
+
+
 def _layout_page_text(
     page,
     scene: PageScene,
@@ -373,6 +541,7 @@ def _layout_page_text(
     drawn: list[tuple[Region, Rect, FittedText]] = []
     leftovers: list[str] = []
     font_floor = 0
+    ink, ink_scale = _ink_map(page) if visible else (None, 1.0)
     skip_roles = {"figure", "table", "equation", "vertical"}
     # The labels of a formula list share one size: the largest all of them fit.
     row_pt = min(
@@ -401,60 +570,96 @@ def _layout_page_text(
                     # spill into continuation pages.
             continue
         # A text box cannot typeset math: print $T_{s}$ as readable Unicode.
-        text = inline_math_to_plain((region.text or "").strip())
+        text = _plain(inline_math_to_plain((region.text or "").strip()))
         if not text:
             continue
         if region.role == "vertical":
             continue
         max_pt = 14.0 if region.role == "heading" and region.label == "title" else 12.0
+        source_pt = region.extra.get("source_pt")
+        if source_pt:  # as large as the source lettering, never above it
+            max_pt = max(MIN_FONT_PT + 1.0, min(source_pt * 1.05, MAX_SOURCE_PT))
         if row_pt and region.extra.get("row"):
             max_pt = row_pt
         min_pt = MIN_FONT_PT
-        fitted = fit_textbox(text, region.bbox, font, min_pt=min_pt, max_pt=max_pt)
-        needed = max(fitted.used_height, region.bbox.height)
-        if fitted.overflow:
-            expanded = expand_rect_in_column(
-                region.bbox,
-                needed_height=needed + 24.0,
-                page_h=scene.meta.height,
-                neighbors=_neighbors_for(region, scene),
-            )
-            if expanded.height > region.bbox.height + 0.5:
-                fitted = fit_textbox(text, expanded, font, min_pt=min_pt, max_pt=max_pt)
-                draw_rect = expanded
-            else:
-                draw_rect = region.bbox
-        else:
-            draw_rect = region.bbox
+        draw_rect, fitted = _fit_region(
+            text, region, scene, font, ink, ink_scale, min_pt=min_pt, max_pt=max_pt
+        )
         if fitted.fontsize <= min_pt + 0.05:
             font_floor += 1
         if fitted.overflow:
             leftovers.append(fitted.overflow)
         if visible:
             align = 1 if region.role == "heading" and region.label == "title" else 0
-            _write_fitted_lines(page, draw_rect, fitted, fontfile, font, visible=True, align=align)
+            _write_fitted_lines(
+                page,
+                draw_rect,
+                fitted,
+                fontfile,
+                font,
+                visible=True,
+                align=align,
+                color=region.extra.get("ink") or (0, 0, 0),
+            )
         else:
             _write_fitted_lines(page, draw_rect, fitted, fontfile, font, visible=False, align=0)
         drawn.append((region, draw_rect, fitted))
     return drawn, leftovers, font_floor
 
 
-def _attach_overflow_note(page, leftovers: list[str]) -> None:
-    """Keep text that did not fit its box as a note on the same page.
+# The text no box could hold is printed in a strip added under the page: the page
+# count stays 1:1 with the source and nothing is hidden.
+LEFTOVER_PT = 8.0
+_LEFTOVER_TITLE = "Phần chữ dịch không vừa khung trên trang này (đọc tiếp):"
 
-    Continuation pages used to be appended instead, so page N of every export
-    drifted away from page N of the source (Digital Control: 159 → 178 pages).
-    The overflow is still reported as a quality issue by evaluate_page_layout.
-    """
+
+def _print_leftovers(page, leftovers: list[str], font, fontfile: Optional[str]) -> None:
+    """Grow the page at the bottom and print each overflowing block's remaining text.
+
+    A hidden PDF note used to hold it (33k characters of one book nobody saw);
+    continuation pages before that shifted every later page number."""
     if not leftovers:
         return
     import fitz
 
-    annot = page.add_text_annot(
-        fitz.Point(max(page.rect.width - 24, 0), 24), "\n\n".join(leftovers), icon="Note"
+    margin = 36.0
+    width = max(page.rect.width - 2 * margin, 40.0)
+    lh = LEFTOVER_PT * 1.28
+    lines: list[str] = []
+    for text in leftovers:
+        lines.extend(wrap_words(f"(tiếp) {text}", font, LEFTOVER_PT, width) if font else [text])
+    extra = (len(lines) + 2) * lh + 18.0
+    if page.rotation or font is None:
+        note = page.add_text_annot(
+            fitz.Point(max(page.rect.width - 24, 0), 24), "\n\n".join(leftovers)
+        )
+        note.set_info(title="Phần chữ không vừa khung")
+        note.update()
+        return
+    top = page.rect.height
+    box = page.mediabox
+    page.set_mediabox(fitz.Rect(box.x0, box.y0 - extra, box.x1, box.y1))
+    page.draw_line(
+        fitz.Point(margin, top + 6),
+        fitz.Point(page.rect.width - margin, top + 6),
+        color=(0.6, 0.6, 0.6),
+        width=0.5,
     )
-    annot.set_info(title="Phần chữ không vừa khung")
-    annot.update()
+    kwargs = _font_kwargs(fontfile, fontsize=LEFTOVER_PT, visible=True)
+    y = top + 6 + lh + 2
+    page.insert_text((margin, y), _LEFTOVER_TITLE, **{**kwargs, "color": (0.35, 0.35, 0.35)})
+    for line in lines:
+        y += lh
+        page.insert_text((margin, y), line, **kwargs)
+
+
+def _text_lines(src_page) -> list[tuple]:
+    """The source page's text lines as ``(x0, y0, x1, y1, text)``."""
+    return [
+        (*line["bbox"], "".join(span["text"] for span in line["spans"]))
+        for block in src_page.get_text("dict").get("blocks", [])
+        for line in block.get("lines") or []
+    ]
 
 
 def _open_original(original_pdf_bytes: Optional[bytes], original_pdf_path: Optional[str]):
@@ -552,6 +757,7 @@ def _render_page_fragment(
                 scene.regions, include_tables=include_tables
             )
             if bg:
+                _annotate_raster_styles(scene, bg)
                 cleaned = inpaint_scan_image(
                     bg, trans, reserved, page_w=meta.width, page_h=meta.height
                 )
@@ -568,8 +774,12 @@ def _render_page_fragment(
             output_text = page.get_text("text") or ""
         else:
             # layout: native redact + redraw, or scan inpaint
+            if src_page is not None and text_kind == "translation" and not meta.rotation:
+                scene.regions = add_source_captions(scene.regions, _text_lines(src_page))
             native_copy = (
-                src_page is not None and (meta.page_type or "text") not in SCAN_LIKE_PAGE_TYPES
+                src_page is not None
+                and (meta.page_type or "text") not in SCAN_LIKE_PAGE_TYPES
+                and not _is_raster_page(src_page)
             )
             if native_copy:
                 _copy_page(src, page_index, dest)
@@ -577,6 +787,7 @@ def _render_page_fragment(
                 trans, reserved = translatable_and_reserved(
                     scene.regions, include_tables=include_tables
                 )
+                _annotate_native_styles(scene, src_page)
                 redact_native_text(page, trans, reserved)
             else:
                 page = dest.new_page(width=meta.width, height=meta.height)
@@ -591,6 +802,7 @@ def _render_page_fragment(
                 trans, reserved = translatable_and_reserved(
                     scene.regions, include_tables=include_tables
                 )
+                _annotate_raster_styles(scene, raw)
                 if src_page is not None:
                     cleaned = inpaint_scan_image(
                         raw, trans, reserved, page_w=meta.width, page_h=meta.height
@@ -624,7 +836,7 @@ def _render_page_fragment(
                 font_floor_hits=font_floor,
             )
         )
-        _attach_overflow_note(page, leftovers)
+        _print_leftovers(page, leftovers, font, fontfile)
     finally:
         if owns_docs:
             dest.close()

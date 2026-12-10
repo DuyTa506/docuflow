@@ -436,6 +436,7 @@ class TranslationService(BaseTaskService):
             doc_format = (doc.format or "").lower()
             file_path = doc.file_path
             termbase = doc.termbase
+            bibliographic = doc.bibliographic_metadata
             from data.db_models import DocumentKeyword
 
             keyword_displays = [
@@ -473,9 +474,10 @@ class TranslationService(BaseTaskService):
         )
         if unit_cache is not None:
             translator.unit_cache = unit_cache
-        from utils.domain_profile import translation_glossary
+        from utils.domain_profile import termbase_forms, translation_glossary
 
-        translator.glossary = translation_glossary(keyword_displays, termbase)
+        translator.glossary = translation_glossary(keyword_displays, termbase, bibliographic)
+        translator.term_forms = termbase_forms(termbase)
 
         from services.progress_reporting import progress_context
 
@@ -670,6 +672,8 @@ class TranslationService(BaseTaskService):
 
         if translator.degraded_units:
             result["degraded_units"] = translator.degraded_units
+        if translator.term_repairs:
+            result["term_repairs"] = translator.term_repairs
         if diagnostics:
             result["routing_diagnostics"] = diagnostics
             reason = diagnostics.get("overlay_fallback_reason") or diagnostics.get(

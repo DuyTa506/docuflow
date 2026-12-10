@@ -263,7 +263,7 @@ def test_stacked_lines_of_one_label_are_translated_together():
 
 
 def test_parallel_legend_entries_and_numbers_are_not_joined():
-    """"Vitesse mécanique / Vitesse estimée" are two legend entries, and the "0.4"
+    """ "Vitesse mécanique / Vitesse estimée" are two legend entries, and the "0.4"
     tick above "Temps (s)" is not part of the axis title."""
     lines = [
         FigureLabel("Vitesse mecanique", (200, 40, 300, 52)),
@@ -287,3 +287,140 @@ def test_echoes_of_the_source_are_not_drawn():
     assert _clean_translation("Vitessemecanique", "Vitesse mécanique") is None
     assert _clean_translation("PWM", "PWM (Điều chế độ rộng xung)") is None
     assert _clean_translation("Load", "Tải") == "Tải"
+
+
+def _jpeg(img: Image.Image) -> bytes:
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=95)
+    return buf.getvalue()
+
+
+def _word(draw, box, fill="black"):
+    """Glyph-like strokes filling a box: what OCR read as one word."""
+    x0, y0, x1, y1 = box
+    for x in range(x0 + 1, x1 - 1, 6):
+        draw.rectangle((x, y0 + 1, x + 3, y1 - 1), fill=fill)
+
+
+class TestDrawnLabelsStayOffTheDrawing:
+    """Reviewers saw translated labels pasted over curves, blocks and other labels,
+    cut at the crop edge, or shrunk to unreadable 8 px; and the ends of the source
+    words still showing next to the translation where the OCR box fell short."""
+
+    def test_a_translation_with_no_room_keeps_the_source_label(self):
+        img = Image.new("RGB", (300, 120), "white")
+        draw = ImageDraw.Draw(img)
+        label = FigureLabel("DUT", (130, 50, 160, 64))
+        draw.rectangle((124, 44, 166, 70), outline="black", width=2)  # the DUT block
+        _word(draw, label.box)
+        for x in range(10, 120, 8):  # wiring on both sides
+            draw.line((x, 0, x, 119), fill="black", width=2)
+        for x in range(175, 300, 8):
+            draw.line((x, 0, x, 119), fill="black", width=2)
+        src = _jpeg(img)
+
+        out = render_translated_figure(src, [(label, "Thiết bị cần kiểm tra")])
+
+        assert np.abs(_pixels(out) - _pixels(src)).max() < 40  # nothing drawn over it
+
+    def test_a_longer_translation_spills_into_blank_paper_at_a_readable_size(self):
+        img = Image.new("RGB", (400, 160), "white")
+        draw = ImageDraw.Draw(img)
+        draw.line((0, 20, 399, 20), fill="black", width=2)  # the plot above
+        label = FigureLabel("Time (s)", (170, 100, 230, 118))
+        _word(draw, label.box)
+        src = _jpeg(img)
+
+        out = _pixels(render_translated_figure(src, [(label, "Thời gian lấy mẫu (giây)")]))
+
+        ink = np.argwhere(out[30:].sum(axis=2) < 300)
+        assert len(ink)
+        rows = ink[:, 0]
+        assert rows.max() - rows.min() >= 12  # not squeezed to a few pixels
+        assert np.abs(out[:28] - _pixels(src)[:28]).max() < 40  # the plot is untouched
+
+    def test_a_label_at_the_crop_edge_is_not_cut(self):
+        img = Image.new("RGB", (300, 100), "white")
+        label = FigureLabel("Load", (262, 40, 296, 56))
+        _word(ImageDraw.Draw(img), label.box)
+
+        out = _pixels(render_translated_figure(_jpeg(img), [(label, "Tải điện trở")]))
+
+        assert (out[:, -2:].sum(axis=2) > 600).all()  # no glyph runs off the right edge
+        assert (out.sum(axis=2) < 300).any()  # but the translation is drawn
+
+    def test_glyph_ends_past_the_ocr_box_are_erased(self):
+        img = Image.new("RGB", (300, 120), (250, 240, 200))  # a coloured block
+        draw = ImageDraw.Draw(img)
+        _word(draw, (100, 50, 200, 70))  # the word as printed
+        label = FigureLabel("Quadrant mode", (100, 53, 199, 66))  # cuts the tops and last stroke
+        draw.rectangle((210, 52, 222, 68), fill="black")  # the next symbol, not the label
+        src = _jpeg(img)
+
+        out = _pixels(render_translated_figure(src, [(label, "Chế độ")]))
+
+        paper = np.array([250, 240, 200])
+        # glyph tops above the box, either side of the short translation drawn in the middle
+        assert np.abs(out[50:53, 100:118] - paper).max() < 40
+        assert np.abs(out[50:53, 178:200] - paper).max() < 40
+        assert np.abs(out[50:70, 196:200] - paper).max() < 40  # the cut-off last stroke
+        assert (out[54:66, 212:220].sum(axis=2) < 150).all()  # the neighbour is kept
+
+    def test_a_runaway_repetition_is_not_drawn(self):
+        from services.translators.figure_text import _clean_translation
+
+        looped = "ĐIỆN ÁP KÍCH " * 40
+        assert _clean_translation("MAXIMUM CLAMPING VOLTAGE", looped) is None
+
+
+def test_production_wiring_uses_the_figure_label_prompt(monkeypatch):
+    from config.settings import settings
+    from services.translators import figure_text
+
+    monkeypatch.setattr(settings, "figure_text_translation", True)
+    monkeypatch.setattr(
+        "services.object_storage.get_object_storage", lambda: _Storage(), raising=False
+    )
+
+    class _T:
+        target_lang = "vi"
+
+        async def translate_labels(self, labels):
+            return labels
+
+        async def translate_cells(self, cells):
+            return cells
+
+    built = figure_text.build_figure_text_translator(_T())
+
+    assert built.translate_cells.__name__ == "translate_labels"
+
+
+def test_a_list_is_redrawn_line_by_line_at_its_left_edge():
+    """A bullet list ("Initial setting of: / Current level / Heating and / cooling
+    times / ...") was joined into one label and redrawn centred across the bullets."""
+    lines = [
+        FigureLabel("Initial setting of:", (10, 100, 120, 112)),
+        FigureLabel("Current level", (30, 114, 110, 126)),
+        FigureLabel("Heating and", (30, 128, 100, 140)),
+        FigureLabel("cooling times", (30, 142, 112, 154)),
+        FigureLabel("typical values", (30, 156, 115, 168)),
+    ]
+
+    groups = group_stacked(lines)
+
+    assert len(groups) == 5
+
+
+def test_the_letter_a_subscript_hangs_on_is_kept():
+    """ "E = 0.5 · L_magnet": translating the subscript erased the L it touches."""
+    img = Image.new("RGB", (200, 80), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((60, 20, 74, 50), fill="black")  # the L, touching the subscript
+    _word(draw, (74, 40, 130, 54))  # "magnet"
+    label = FigureLabel("magnet", (75, 40, 130, 54))
+    src = _jpeg(img)
+
+    out = _pixels(render_translated_figure(src, [(label, "nam châm")]))
+
+    assert (out[22:38, 62:72].sum(axis=2) < 150).all()

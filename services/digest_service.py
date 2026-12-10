@@ -19,9 +19,10 @@ from data.db_models import (
     ResearchDirection,
     Summary,
 )
+from services.document_review_service import approval_admin_values
 from services.keyword_service import keyword_pool_size
 from utils.chapter_numbering import normalize_chapter_entries
-from utils.digest_admin import normalize_digest_admin
+from utils.digest_admin import normalize_digest_admin, with_approval_values
 from utils.digest_format import (
     bibliographic_defaults,
     digest_targets,
@@ -29,6 +30,8 @@ from utils.digest_format import (
     usage_scope_defaults,
 )
 from utils.doc_kind import BOOK, normalize_doc_kind
+from utils.domain_profile import termbase_glossary
+from utils.glossary import settle_terms
 
 # How many keywords §2.3 prints. `keyword_pool_size` stores more than this so the
 # assembly filters have something to refill from — see keyword_service.
@@ -121,6 +124,9 @@ class DigestService:
         bib = dict(doc.bibliographic_metadata or bibliographic_defaults(pages=doc.total_pages))
         if str(bib.get("title_display") or "").strip() == (doc.title or "").strip():
             bib["title_display"] = ""
+        # Termbase terms come capitalised; inside a title they read as English Title Case.
+        terms = termbase_glossary(getattr(doc, "termbase", None))
+        bib["title_display"] = settle_terms(str(bib.get("title_display") or ""), terms)
         if not any(bib.get(k) for k in ("authors", "publisher", "isbn")):
             missing.append("bibliographic")
 
@@ -146,7 +152,7 @@ class DigestService:
                 chapters.append(
                     ChapterEntry(
                         number=int(ch.get("number", len(chapters) + 1)),
-                        title_vi=str(ch.get("title_vi", "")),
+                        title_vi=settle_terms(str(ch.get("title_vi", "")), terms),
                         title_original=str(ch.get("title_original", "")),
                         content=str(ch.get("content", "")),
                         paper_count=ch.get("paper_count"),
@@ -217,7 +223,10 @@ class DigestService:
         if not research_directions:
             missing.append("research_directions")
 
-        admin = normalize_digest_admin(getattr(doc, "digest_admin", None) or None)
+        admin = with_approval_values(
+            normalize_digest_admin(getattr(doc, "digest_admin", None) or None),
+            approval_admin_values(db, doc),
+        )
 
         return DigestResult(
             document_id=document_id,

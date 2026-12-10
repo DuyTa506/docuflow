@@ -29,3 +29,12 @@ async def test_same_language_returns_source_unchanged():
     out = await t.translate_text("Hello")
     assert out == "Hello"
     llm.chat.assert_not_called() if hasattr(llm, "chat") else None
+
+
+def test_front_matter_terms_have_fixed_renderings():
+    """Covers read "3rd REVISED EDITION" as "ẤN BẢN ÔN TẬP LẦN THỨ 3" and "Application
+    Manual" as "Hướng dẫn sử dụng ứng dụng": publishing terms get one fixed rendering."""
+    from core.pageindex.enrichment.translator import TRANSLATION_CONSTRAINTS
+
+    for term in ("Revised edition", "Tái bản có sửa đổi", "Application manual", "Sổ tay ứng dụng"):
+        assert term in TRANSLATION_CONSTRAINTS

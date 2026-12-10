@@ -10,7 +10,8 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from config.settings import lang_name, normalize_lang_code
-from utils.glossary import glossary_clause
+from utils.glossary import glossary_clause, sentence_case_term, settle_terms
+from utils.terminology import find_terms, looks_vietnamese, renders
 
 from .base import BaseEnricher
 
@@ -61,7 +62,43 @@ KEEP UNCHANGED only these identifiers (copy verbatim):
 
 Do NOT leave whole sentences, TOC lines, or descriptive phrases in the source
 language. If a line mixes a proper noun with descriptive words, translate the
-descriptive words and keep the proper noun."""
+descriptive words and keep the proper noun.
+
+PUBLISHING TERMS (covers, title pages, imprint) — use exactly these renderings:
+- Revised edition → Tái bản có sửa đổi; 3rd edition → Tái bản lần thứ 3
+- Fully updated → Cập nhật toàn diện
+- Application manual → Sổ tay ứng dụng; Reference manual → Sổ tay tham khảo
+- Handbook → Sổ tay; Engineer's guide → Cẩm nang kỹ sư; Course material → Tài liệu giảng dạy
+- Proceedings → Kỷ yếu; Edited by / Editor → Chủ biên
+- Special issue → Số chuyên đề; Printed edition → Bản in
+- Thesis submitted for the degree of Doctor of Philosophy → Luận án tiến sĩ
+- For private circulation only → Lưu hành nội bộ; All rights reserved → Bảo lưu mọi quyền"""
+
+
+# Figure words are drawn back in place of the source: short, and every word translated.
+_LABEL_PROMPT = """{system}
+
+TASK: Translate each label below, read from a technical figure (axis titles,
+legends, block and arrow names), from {src} to {tgt}.
+{glossary}
+RULES:
+- One output line per label, starting with the same ⟦k⟧ marker.
+- Translate every ordinary word, even a single one ("Start", "Diode", "Load").
+- OCR often dropped the spaces between words ("Faulttolerantcontrolenabled" is
+  "Fault tolerant control enabled"): translate those words too.
+- Keep variable names, symbols, units and part numbers as written (Vout, Rload,
+  Tj(max), kHz, SEMiX50), and keep acronyms short (DUT, PWM, THD): never expand them.
+- About as short as the label: the translation is drawn in the label's place.
+
+LABELS:
+{listing}
+
+TRANSLATED LABELS:"""
+
+
+_ECHOED_LABEL_RE = re.compile(
+    r"^\s*(?:translated (?:title|text|labels?|cells?)|corrected translation)\s*:\s*", re.I
+)
 
 
 def _has_letters(text: str) -> bool:
@@ -121,6 +158,11 @@ class StructuredTranslator(BaseEnricher):
         self.unit_cache = None
         # Source term → Vietnamese term (utils/glossary.py), set by the caller.
         self.glossary: Dict[str, str] = {}
+        # Source term → renderings a specialist accepts (the termbase); a unit that
+        # renders none of them gets one targeted repair (see _enforce_terms).
+        self.term_forms: Dict[str, List[str]] = {}
+        self.term_repairs = 0
+        self._repaired: Dict[tuple, str] = {}
         self._system_instruction = self._DOMAIN_INSTRUCTIONS.get(
             domain, self._DOMAIN_INSTRUCTIONS["general"]
         )
@@ -172,6 +214,10 @@ class StructuredTranslator(BaseEnricher):
         return result
 
     async def translate_text(self, text: str, _split_depth: int = 0) -> str:
+        out = settle_terms(await self._translate_text_any(text, _split_depth), self.glossary)
+        return await self._enforce_terms("text", text, out)
+
+    async def _translate_text_any(self, text: str, _split_depth: int = 0) -> str:
         """
         Translate a piece of text, validating the output (empty / truncated /
         degenerate / wrong-language completions are retried, a truncated
@@ -319,14 +365,18 @@ TRANSLATED TEXT:"""
         # Combine chunks
         return "\n\n".join(translated_chunks)
 
-    async def translate_cells(self, cells: List[str]) -> List[str]:
+    async def translate_labels(self, labels: List[str]) -> List[str]:
+        """Translate the words of a figure (axis titles, legends, block names)."""
+        return await self.translate_cells(labels, kind="label")
+
+    async def translate_cells(self, cells: List[str], kind: str = "cell") -> List[str]:
         """Translate short table cells in marked batches; order and duplicates kept."""
         if self.source_lang == self.target_lang:
             return list(cells)
         done: Dict[str, str] = {}
         pending: List[str] = []
         for cell in dict.fromkeys(c for c in cells if c and c.strip()):
-            hit = self.unit_cache.get("cell", cell) if self.unit_cache is not None else None
+            hit = self.unit_cache.get(kind, cell) if self.unit_cache is not None else None
             if hit is not None:
                 done[cell] = hit
             else:
@@ -334,16 +384,25 @@ TRANSLATED TEXT:"""
         batches = [
             pending[i : i + _CELL_BATCH_SIZE] for i in range(0, len(pending), _CELL_BATCH_SIZE)
         ]
-        results = await asyncio.gather(*(self._translate_cell_batch(b) for b in batches))
+        results = await asyncio.gather(*(self._translate_cell_batch(b, kind) for b in batches))
         for batch, translated in zip(batches, results):
             done.update(zip(batch, translated))
         return [done.get(cell, cell) for cell in cells]
 
-    async def _translate_cell_batch(self, batch: List[str]) -> List[str]:
+    async def _translate_cell_batch(self, batch: List[str], kind: str = "cell") -> List[str]:
         src = lang_name(self.source_lang)
         tgt = lang_name(self.target_lang)
         listing = "\n".join(f"⟦{k}⟧ {' '.join(c.split())}" for k, c in enumerate(batch, 1))
-        prompt = f"""{self._system_instruction}
+        if kind == "label":
+            prompt = _LABEL_PROMPT.format(
+                system=self._system_instruction,
+                src=src,
+                tgt=tgt,
+                glossary=glossary_clause(self.glossary, listing),
+                listing=listing,
+            )
+        else:
+            prompt = f"""{self._system_instruction}
 
 TASK: Translate each table cell below from {src} to {tgt}.
 
@@ -376,7 +435,7 @@ TRANSLATED CELLS:"""
             if translated is None:
                 translated = await self.translate_title(cell)
             elif self.unit_cache is not None:
-                self.unit_cache.put("cell", cell, translated)
+                self.unit_cache.put(kind, cell, translated)
             out.append(translated)
         return out
 
@@ -398,12 +457,74 @@ TRANSLATED CELLS:"""
             return title
 
         if len(title) <= self._MEMO_MAX_CHARS:
-            return await self._with_memo(
+            out = await self._with_memo(
                 "title",
                 title.strip(),
                 lambda: self._cached("title", title, lambda: self._translate_title_impl(title)),
             )
-        return await self._cached("title", title, lambda: self._translate_title_impl(title))
+        else:
+            out = await self._cached("title", title, lambda: self._translate_title_impl(title))
+        # The prompt ends "Translated title:"; cached answers may still carry the echo.
+        out = settle_terms(_ECHOED_LABEL_RE.sub("", out or "", count=1), self.glossary)
+        return await self._enforce_terms("title", title, out)
+
+    # The repair may change only the term's words: a much shorter or longer answer
+    # rewrote the unit.
+    _REPAIR_LENGTH = (0.7, 1.4)
+
+    async def _enforce_terms(self, kind: str, source: str, out: str) -> str:
+        """Check a unit (fresh or cached) against the termbase; when it renders a term
+        none of the accepted ways, ask once for a repair of just those terms."""
+        if not self.term_forms or self.target_lang != "vi" or not looks_vietnamese(out):
+            return out
+        found = find_terms(source, tuple(self.term_forms))
+        missing = {
+            src: self.term_forms[src] for src in found if not renders(out, self.term_forms[src])
+        }
+        if not missing:
+            return out
+        key = (kind, source)
+        if key not in self._repaired:
+            fixed = await self._repair_terms(source, out, missing)
+            self._repaired[key] = fixed or out
+            if fixed:
+                self.term_repairs += 1
+                if self.unit_cache is not None:
+                    self.unit_cache.put(kind, source, fixed)
+        return self._repaired[key]
+
+    async def _repair_terms(self, source: str, out: str, missing: Dict[str, List[str]]):
+        terms = "\n".join(
+            f"- {src} → {sentence_case_term(src, forms[0])}" for src, forms in missing.items()
+        )
+        prompt = f"""{self._system_instruction}
+
+TASK: Correct the terminology of a {lang_name(self.target_lang)} translation. These source terms must be rendered exactly as given:
+{terms}
+
+RULES: Change only the words that render these terms, and the grammar right around them. Keep everything else exactly as it is: wording, numbers, formulas, markdown and line breaks. Output only the corrected translation.
+
+SOURCE TEXT:
+{source}
+
+TRANSLATION:
+{out}
+
+CORRECTED TRANSLATION:"""
+        from .validation import validate_translation
+
+        output, reason = await self.process_validated(
+            prompt,
+            validator=lambda o, finish: validate_translation(source, o, self.target_lang, finish),
+            max_tokens=self._output_budget(out),
+        )
+        fixed = _ECHOED_LABEL_RE.sub("", (output or "").strip(), count=1).strip()
+        low, high = self._REPAIR_LENGTH
+        if reason is not None or not fixed or not low <= len(fixed) / max(len(out), 1) <= high:
+            return None
+        if all(not renders(fixed, forms) for forms in missing.values()):
+            return None
+        return settle_terms(fixed, self.glossary)
 
     async def _translate_title_impl(self, title: str) -> str:
         src = lang_name(self.source_lang)

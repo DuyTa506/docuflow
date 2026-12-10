@@ -3,7 +3,8 @@
 from io import BytesIO
 
 import fitz
-from PIL import Image
+import numpy as np
+from PIL import Image, ImageDraw
 
 from core.pdf_render.cleaner import (
     inpaint_scan_image,
@@ -84,6 +85,36 @@ class TestScanInpaint:
         )
         assert out is not None
         assert out[:2] == b"\xff\xd8"
+
+    def test_a_tall_block_at_the_top_of_the_page_is_cleared(self):
+        # The pad grows with the block's height; padding past the top edge gave a
+        # negative row index, numpy sliced nothing, and the source text stayed.
+        img = Image.new("RGB", (400, 600), "white")
+        draw = ImageDraw.Draw(img)
+        for y in range(30, 490, 20):
+            draw.rectangle((70, y, 330, y + 8), fill="black")
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=95)
+        out = inpaint_scan_image(
+            buf.getvalue(), [Rect(60, 20, 340, 500)], [], page_w=400, page_h=600
+        )
+        ink = np.asarray(Image.open(BytesIO(out)).convert("L"))[30:490, 70:330] < 128
+        assert ink.mean() < 0.01
+
+    def test_a_page_sized_block_keeps_paper_around_it_to_fill_from(self):
+        # A pad of 8% of a page-tall block reached every edge; with no paper left
+        # around the mask, inpainting returned the page unchanged.
+        img = Image.new("RGB", (400, 600), "white")
+        draw = ImageDraw.Draw(img)
+        for y in range(30, 570, 20):
+            draw.rectangle((40, y, 360, y + 8), fill="black")
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=95)
+        out = inpaint_scan_image(
+            buf.getvalue(), [Rect(30, 20, 370, 580)], [], page_w=400, page_h=600
+        )
+        ink = np.asarray(Image.open(BytesIO(out)).convert("L"))[30:570, 40:360] < 128
+        assert ink.mean() < 0.01
 
 
 class TestTranslatableAndReserved:

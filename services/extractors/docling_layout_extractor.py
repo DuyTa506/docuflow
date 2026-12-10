@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import unicodedata
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
 
@@ -63,6 +64,44 @@ def _item_text(item, doc) -> str:
         except Exception:
             logger.debug("export_to_markdown failed for %s", type(item).__name__, exc_info=True)
     return ""
+
+
+def _letters_before(text: str) -> List[int]:
+    """count[i] = letters and digits in text[:i], compared NFKC-casefolded ("ﬁ" is "fi")."""
+    counts = [0]
+    for ch in text:
+        folded = unicodedata.normalize("NFKC", ch).casefold()
+        counts.append(counts[-1] + sum(c.isalnum() for c in folded))
+    return counts
+
+
+def split_across_pages(
+    text: str, page_texts: List[str], weights: Optional[List[float]] = None
+) -> List[str]:
+    """Cut a paragraph that runs over page breaks into each page's own part.
+
+    Each page's text layer (``page_texts``) says how many letters it holds; the cut
+    falls at the end of the word where that count is reached, so hyphenation and
+    line breaks in the layer do not matter. Pages without a text layer split by
+    ``weights`` (their box heights)."""
+    if len(page_texts) <= 1:
+        return [text]
+    counts = _letters_before(text)
+    total = counts[-1]
+    sizes = [_letters_before(t)[-1] for t in page_texts]
+    if not all(sizes):
+        w = weights if weights and sum(weights) > 0 else [1.0] * len(page_texts)
+        sizes = [total * x / sum(w) for x in w]
+    parts, start, target = [], 0, 0.0
+    for size in sizes[:-1]:
+        target += size
+        cut = next((i for i in range(start, len(text) + 1) if counts[i] >= target), len(text))
+        while cut < len(text) and not text[cut].isspace():
+            cut += 1
+        parts.append(text[start:cut].strip())
+        start = cut
+    parts.append(text[start:].strip())
+    return parts
 
 
 def respace_text(text: str, words: List[str]) -> str:
@@ -258,6 +297,20 @@ class DoclingLayoutExtractor:
         self._ensure_converted()
         return self._document.export_to_markdown(page_no=page_number) or ""
 
+    def _layer_text(self, page_no: int, bbox: dict) -> str:
+        """The PDF text layer inside a top-left bbox (PDF points); "" when unreadable."""
+        try:
+            import fitz
+
+            if self._fitz_doc is None:
+                self._fitz_doc = fitz.open(self.file_path)
+            page = self._fitz_doc[page_no - 1]
+            clip = fitz.Rect(bbox["x1"] - 1, bbox["y1"] - 1, bbox["x2"] + 1, bbox["y2"] + 1)
+            return page.get_text("text", clip=clip) or ""
+        except Exception:
+            logger.debug("PyMuPDF text read failed on page %s", page_no, exc_info=True)
+            return ""
+
     def _respaced(self, text: str, page_no: int, bbox: dict) -> str:
         """Re-read a glued text region with PyMuPDF (top-left bbox, PDF points)."""
         if not _GLUED_RUN_RE.search(text or ""):
@@ -323,17 +376,28 @@ class DoclingLayoutExtractor:
                 element_type = _map_element_type(label, heading_level)
                 image_b64, img_w, img_h = None, None, None
 
-            for prov in prov_list:
+            boxes = [
+                prov_bbox_to_top_left(p.bbox, float(doc.pages[p.page_no].size.height))
+                for p in prov_list
+            ]
+            texts = [text] * len(prov_list)
+            if len(prov_list) > 1 and element_type not in ("figure", "equation"):
+                texts = split_across_pages(
+                    text,
+                    [self._layer_text(p.page_no, b) for p, b in zip(prov_list, boxes)],
+                    weights=[b["y2"] - b["y1"] for b in boxes],
+                )
+            for prov, bbox, part in zip(prov_list, boxes, texts):
                 page_no = prov.page_no
-                page_h = float(doc.pages[page_no].size.height)
-                bbox = prov_bbox_to_top_left(prov.bbox, page_h)
+                if not part:
+                    continue
                 pages.setdefault(page_no, []).append(
                     UnifiedElement(
                         element_type=element_type,
                         text=(
-                            text
+                            part
                             if element_type in ("figure", "equation")
-                            else self._respaced(text, page_no, bbox)
+                            else self._respaced(part, page_no, bbox)
                         ),
                         page_number=page_no,
                         order=len(pages[page_no]),

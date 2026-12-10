@@ -19,7 +19,7 @@ class TestClause:
 
         clause = ctx.clause("the Shaped Charges chapter")
 
-        assert "Đạn đạo học" in clause and "Shaped Charges → Đạn lõm" in clause
+        assert "Đạn đạo học" in clause and "Shaped Charges → đạn lõm" in clause
 
     def test_terms_absent_from_the_text_are_left_out(self):
         clause = DomainContext(PROFILE, TERMBASE).clause("something unrelated")
@@ -30,7 +30,7 @@ class TestClause:
         assert DomainContext().clause("anything") == ""
 
     def test_no_text_means_the_whole_termbase_up_to_the_limit(self):
-        assert "Shaped Charges → Đạn lõm" in DomainContext({}, TERMBASE).clause()
+        assert "Shaped Charges → đạn lõm" in DomainContext({}, TERMBASE).clause()
 
 
 class TestLoad:
@@ -70,7 +70,7 @@ class TestCurrent:
 
         first, second = asyncio.run(both())
 
-        assert "Đạn lõm" in first and second == ""
+        assert "đạn lõm" in first and second == ""
 
     def test_outside_any_run_the_clause_is_empty(self):
         assert current_domain_clause("anything") == ""

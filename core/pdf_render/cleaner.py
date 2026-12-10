@@ -12,6 +12,9 @@ logger = logging.getLogger(__name__)
 
 _INPAINT_PAD_PX = 2
 _INPAINT_PAD_HEIGHT_RATIO = 0.08
+# A descender clears in a few points; 8% of a page-tall block would reach the page edges
+# and leave inpainting no paper to fill from.
+_INPAINT_PAD_MAX_PT = 4.0
 _RESERVED_COVER = 0.45
 
 
@@ -68,7 +71,91 @@ def redact_native_text(page, translatable: Iterable[Rect], reserved: Iterable[Re
 def _pad_px_for_rect(rect: Rect, *, sy: float) -> int:
     """Pad scales with region height so descenders outside the OCR bbox clear."""
     height_px = abs(rect.y1 - rect.y0) * sy
-    return max(_INPAINT_PAD_PX, int(_INPAINT_PAD_HEIGHT_RATIO * height_px))
+    pad = min(_INPAINT_PAD_HEIGHT_RATIO * height_px, _INPAINT_PAD_MAX_PT * sy)
+    return max(_INPAINT_PAD_PX, int(pad))
+
+
+# A pixel this far (any channel) from its box's surrounding colour is a glyph stroke.
+_GLYPH_DELTA = 40
+_BUSY_BOX = 0.6
+
+
+def _ring_colour(arr, x0: int, y0: int, x1: int, y1: int):
+    """The median colour just outside a pixel box: the paper or photo behind its text."""
+    import numpy as np
+
+    h, w = arr.shape[:2]
+    ox0, oy0, ox1, oy1 = max(0, x0 - 2), max(0, y0 - 2), min(w, x1 + 2), min(h, y1 + 2)
+    ring = np.concatenate(
+        [arr[oy0, ox0:ox1], arr[oy1 - 1, ox0:ox1], arr[oy0:oy1, ox0], arr[oy0:oy1, ox1 - 1]]
+    )
+    return np.median(ring, axis=0)
+
+
+def _glyph_mask(arr, x0: int, y0: int, x1: int, y1: int):
+    """Glyph strokes inside a pixel box, as 0/1: the box minus its background, so
+    only the lettering is inpainted and a photo or gradient behind it survives.
+
+    The background is the local median (it follows a gradient or a photo); where it
+    matches the colour around the box (plain paper), or is itself a mass of ink, the
+    ring colour is used too, so dense lettering the median absorbs is still caught."""
+    import cv2
+    import numpy as np
+
+    region = np.ascontiguousarray(arr[y0:y1, x0:x1])
+    sub = region.astype(int)
+    k = max(3, min(31, (min(region.shape[:2]) // 2) * 2 - 1))
+    local = cv2.medianBlur(region, k).astype(int)
+    ring = _ring_colour(arr, x0, y0, x1, y1)
+    off_local = np.abs(sub - local).max(axis=2) > _GLYPH_DELTA
+    shift = np.abs(local - ring).max(axis=2)
+    # The ring decides where the median is the paper itself or is a mass of ink (a
+    # bold block); only a gentle shift (a gradient, a photo) leaves it to the median.
+    ring_rules = (shift < _GLYPH_DELTA / 2) | (shift > 2 * _GLYPH_DELTA)
+    off_ring = np.abs(sub - ring).max(axis=2) > _GLYPH_DELTA
+    return (off_local | (ring_rules & off_ring)).astype(np.uint8)
+
+
+def probe_text_style(
+    image_bytes: bytes, rects: list[Rect], *, page_w: float, page_h: float
+) -> list[Optional[tuple[tuple[float, float, float], float]]]:
+    """Per box: the source lettering's colour (0-1 RGB) and size in points, read from
+    the page raster (median glyph colour; median ink-row run as the line's height).
+    None where the box holds no readable lettering."""
+    try:
+        import numpy as np
+        from PIL import Image
+
+        arr = np.asarray(Image.open(BytesIO(image_bytes)).convert("RGB"))
+    except Exception:
+        return [None] * len(rects)
+    h, w = arr.shape[:2]
+    sx, sy = w / max(page_w, 1.0), h / max(page_h, 1.0)
+    out: list = []
+    for rect in rects:
+        x0, y0 = max(0, int(rect.x0 * sx)), max(0, int(rect.y0 * sy))
+        x1, y1 = min(w, int(rect.x1 * sx)), min(h, int(rect.y1 * sy))
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            out.append(None)
+            continue
+        glyphs = _glyph_mask(arr, x0, y0, x1, y1).astype(bool)
+        if glyphs.mean() < 0.005 or glyphs.mean() > _BUSY_BOX:
+            out.append(None)
+            continue
+        colour = np.median(arr[y0:y1, x0:x1][glyphs], axis=0) / 255.0
+        if colour.max() < 0.35:  # anti-aliased black reads as dark grey
+            colour = np.zeros(3)
+        rows = glyphs.mean(axis=1) > 0.01
+        runs, n = [], 0
+        for on in list(rows) + [False]:
+            if on:
+                n += 1
+            elif n:
+                runs.append(n)
+                n = 0
+        size = float(np.median(runs)) / sy / 0.85 if runs else None
+        out.append((tuple(float(c) for c in colour), size))
+    return out
 
 
 def inpaint_scan_image(
@@ -102,16 +189,20 @@ def inpaint_scan_image(
 
     def _px(rect: Rect) -> tuple[int, int, int, int]:
         pad = _pad_px_for_rect(rect, sy=sy)
-        x0 = int(max(0, rect.x0 * sx) - pad)
-        y0 = int(max(0, rect.y0 * sy) - pad)
-        x1 = int(min(w, rect.x1 * sx) + pad)
-        y1 = int(min(h, rect.y1 * sy) + pad)
+        # Clamp after padding: a negative start would make numpy slice from the end.
+        x0 = max(0, int(rect.x0 * sx) - pad)
+        y0 = max(0, int(rect.y0 * sy) - pad)
+        x1 = min(w, int(rect.x1 * sx) + pad)
+        y1 = min(h, int(rect.y1 * sy) + pad)
         return x0, y0, x1, y1
 
     for rect in translatable:
         x0, y0, x1, y1 = _px(rect)
         if x1 > x0 and y1 > y0:
-            mask[y0:y1, x0:x1] = 255
+            glyphs = _glyph_mask(arr, x0, y0, x1, y1)
+            # A box mostly "ink" is lettering on a busy photo: erase all of it.
+            mask[y0:y1, x0:x1] |= 255 if glyphs.mean() > _BUSY_BOX else glyphs * np.uint8(255)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=2)
     for rect in reserved:
         x0, y0, x1, y1 = _px(rect)
         if x1 > x0 and y1 > y0:
@@ -144,7 +235,8 @@ def translatable_and_reserved(
     reserved: list[Rect] = []
     for r in regions:
         if r.role in {"figure", "equation"}:
-            reserved.append(r.bbox)
+            # Short of a source caption the figure's box runs into (regions.add_source_captions).
+            reserved.append(r.extra.get("reserved_bbox") or r.bbox)
             continue
         if r.role == "table":
             if include_tables:

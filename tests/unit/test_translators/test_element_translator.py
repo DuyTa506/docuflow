@@ -48,6 +48,34 @@ class TestElementTranslator:
         assert result["translated_elements"][0]["text_content"] == "Tieu de"
         assert result["translated_elements"][0]["bbox"]["x1"] == 10
         assert result["translated_elements"][1]["text_content"] == "Xin chao"
-        assert result["translated_elements"][2]["text_content"] == "ignored"
+        # An image's text is its caption, translated as a title.
+        assert result["translated_elements"][2]["text_content"] == "Tieu de"
         assert "Tieu de" in result["translated_content"]
         assert "Xin chao" in result["translated_content"]
+
+    @pytest.mark.asyncio
+    async def test_a_figure_caption_is_translated_and_a_placeholder_is_not(self):
+        """0471208140 (element_based): all 16 figure captions stayed English; the
+        figure label was skipped whole, caption included."""
+        translator = MagicMock()
+        translator.translate_text = AsyncMock(return_value="Xin chao")
+        translator.translate_title = AsyncMock(return_value="Hình 1.1 Các họ bộ biến đổi")
+
+        svc = ElementTranslator(translator)
+        payloads = [
+            layout_element_to_dict(elem, 1)
+            for elem in (
+                _elem("figure", "Figure 1.1 Families of power converters", order=0),
+                _elem("figure", "(img_content)[figure]", order=1),
+            )
+        ]
+
+        result = await svc.translate_payloads(payloads)
+
+        out = result["translated_elements"]
+        assert out[0]["text_content"] == "Hình 1.1 Các họ bộ biến đổi"
+        assert out[0]["bbox"]["x1"] == 10
+        assert out[1]["text_content"] == "(img_content)[figure]"
+        translator.translate_title.assert_awaited_once_with(
+            "Figure 1.1 Families of power converters"
+        )

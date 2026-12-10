@@ -58,7 +58,7 @@ class TestKeywords:
             )
 
         assert "Đạn đạo học" in prompts[0]
-        assert "Shaped Charges → Đạn lõm" in prompts[0]
+        assert "Shaped Charges → đạn lõm" in prompts[0]
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ class TestMainContent:
         await MainContentService()._summarize_chapter(llm, node, 18)
 
         prompt = llm.chat_completion.await_args.args[0]
-        assert "Đạn đạo học" in prompt and "Shaped Charges → Đạn lõm" in prompt
+        assert "Đạn đạo học" in prompt and "Shaped Charges → đạn lõm" in prompt
 
     @pytest.mark.asyncio
     async def test_title_translation_is_told_the_house_term(self, current_domain):
@@ -108,7 +108,7 @@ class TestMainContent:
         await MainContentService()._translate_titles(llm, chapters)
 
         prompt = llm.chat_completion.await_args.args[0]
-        assert "Shaped Charges → Đạn lõm" in prompt
+        assert "Shaped Charges → đạn lõm" in prompt
 
     @pytest.mark.asyncio
     async def test_no_context_leaves_the_prompt_as_it_was(self):
@@ -145,7 +145,7 @@ class TestSummarization:
         await compose_document_summary(llm, tree)
 
         prompt = llm.chat_completion.await_args.args[0]
-        assert "Đạn đạo học" in prompt and "Shaped Charges → Đạn lõm" in prompt
+        assert "Đạn đạo học" in prompt and "Shaped Charges → đạn lõm" in prompt
 
 
 class _Stop(Exception):
