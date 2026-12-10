@@ -241,3 +241,82 @@ class TestPrecompressed:
         assert "content-encoding" not in resp.headers
         assert resp.status_code == 206
         assert resp.content == b"console"
+
+
+@pytest.fixture
+def fresh_build(tmp_path: Path) -> Path:
+    """A build straight out of `ng build`: nothing precompressed yet."""
+    root = tmp_path / "dist"
+    (root / "assets").mkdir(parents=True)
+    (root / "index.html").write_text("<html>SPA</html>" * 200)
+    (root / "assets" / "env.json").write_text('{"apiUrl": "/api/v2/"}' + " " * 2000)
+    (root / HASHED).write_text("console.log('bundle')" * 200)
+    (root / "logo.png").write_bytes(b"\x89PNG" + b"\x00" * 4000)
+    return root
+
+
+@pytest.fixture
+def fresh_client(fresh_build: Path) -> TestClient:
+    from serving.spa import mount_spa
+
+    app = FastAPI()
+    mount_spa(app, fresh_build)
+    return TestClient(app)
+
+
+class TestCompressedByDefault:
+    """No post-build step is needed: the first request writes the .gz copy."""
+
+    def test_a_fresh_bundle_is_served_gzip(self, fresh_client, fresh_build):
+        resp = fresh_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip"})
+
+        assert resp.headers["content-encoding"] == "gzip"
+        assert resp.headers["vary"] == "Accept-Encoding"
+        assert resp.text == "console.log('bundle')" * 200
+        assert (fresh_build / (HASHED + ".gz")).is_file()
+
+    def test_the_index_is_compressed_too(self, fresh_client):
+        resp = fresh_client.get("/", headers={"Accept-Encoding": "gzip"})
+
+        assert resp.headers["content-encoding"] == "gzip"
+        assert resp.headers["cache-control"] == "no-cache"
+
+    def test_a_rebuilt_file_gets_a_new_copy(self, fresh_client, fresh_build):
+        import os
+
+        fresh_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip"})
+        bundle = fresh_build / HASHED
+        bundle.write_text("console.log('rebuilt')" * 200)
+        os.utime(bundle, (bundle.stat().st_mtime + 100,) * 2)
+
+        resp = fresh_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip"})
+
+        assert resp.headers["content-encoding"] == "gzip"
+        assert resp.text == "console.log('rebuilt')" * 200
+
+    def test_env_json_is_never_compressed(self, fresh_client, fresh_build):
+        resp = fresh_client.get("/assets/env.json", headers={"Accept-Encoding": "gzip"})
+
+        assert "content-encoding" not in resp.headers
+        assert not (fresh_build / "assets" / "env.json.gz").exists()
+
+    def test_binary_images_are_left_alone(self, fresh_client, fresh_build):
+        resp = fresh_client.get("/logo.png", headers={"Accept-Encoding": "gzip"})
+
+        assert "content-encoding" not in resp.headers
+        assert not (fresh_build / "logo.png.gz").exists()
+
+    def test_an_unwritable_build_still_serves_the_plain_file(
+        self, fresh_client, fresh_build, monkeypatch
+    ):
+        import serving.spa as spa
+
+        def refuse(*_a, **_k):
+            raise PermissionError("read-only dist")
+
+        monkeypatch.setattr(spa.os, "replace", refuse)
+        resp = fresh_client.get(f"/{HASHED}", headers={"Accept-Encoding": "gzip"})
+
+        assert resp.status_code == 200
+        assert "content-encoding" not in resp.headers
+        assert resp.text == "console.log('bundle')" * 200

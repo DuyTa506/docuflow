@@ -5,8 +5,9 @@ when the browser accepts it and the copy is at least as new as the file. There
 is no compression middleware, because it would break PDF Range responses, so
 the bundles are compressed here once per build.
 
-Run after every ``ng build``; re-running only rewrites copies older than their
-source:
+Optional: serving/spa.py already writes a ``.gz`` copy on the first request
+for a file. Run this after ``ng build`` to warm every copy up front, or to get
+brotli; re-running only rewrites copies older than their source:
 
     python scripts/precompress_spa.py                  # Fe-Library/dist
     python scripts/precompress_spa.py path/to/dist

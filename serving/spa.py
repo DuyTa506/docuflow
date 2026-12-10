@@ -9,6 +9,7 @@ build works through a LAN IP, a port-forward, and a later hostname or reverse
 proxy without a rebuild or a per-machine config file.
 """
 
+import gzip
 import logging
 import mimetypes
 import os
@@ -32,8 +33,46 @@ _HASHED_NAME = re.compile(r"\.[0-9a-f]{16,}\.[A-Za-z0-9]+$")
 _IMMUTABLE = "public, max-age=31536000, immutable"
 # These keep their name across builds (env.json is edited on deploy): revalidate.
 _REVALIDATE = ("index.html", "assets/env.json")
-# Written by scripts/precompress_spa.py; preferred in this order.
+# Written by scripts/precompress_spa.py (or on demand below); preferred in this order.
 _PRECOMPRESSED = (("br", ".br"), ("gzip", ".gz"))
+# Compressed on first request when no fresh copy exists, so a plain `ng build`
+# is served compressed without a post-build step.
+_COMPRESSIBLE = {".js", ".mjs", ".css", ".html", ".json", ".svg", ".txt", ".map", ".ttf", ".eot"}
+_MIN_COMPRESS_BYTES = 1024
+# Edited on deploy, after the build: a compressed copy would serve the old value.
+_NEVER_COMPRESS = ("assets/env.json",)
+
+
+def _ensure_gzip_sibling(root: Path, file: Path) -> None:
+    """Write ``<file>.gz`` if worth it and missing or stale; never raises.
+
+    Written to a temp name and renamed, so a concurrent request sees either no
+    copy or a complete one. A read-only build just stays uncompressed.
+    """
+    if file.suffix.lower() not in _COMPRESSIBLE:
+        return
+    if file.relative_to(root).as_posix() in _NEVER_COMPRESS:
+        return
+    try:
+        stat = file.stat()
+        if stat.st_size < _MIN_COMPRESS_BYTES:
+            return
+        target = file.with_name(file.name + ".gz")
+        if target.is_file() and target.stat().st_mtime >= stat.st_mtime:
+            return
+        data = gzip.compress(file.read_bytes(), compresslevel=9, mtime=0)
+        if len(data) >= stat.st_size:
+            return
+        tmp = file.with_name(f".{file.name}.{os.getpid()}.gz.tmp")
+        tmp.write_bytes(data)
+        # Stamp the copy with its source's mtime, so freshness never depends on clocks.
+        os.utime(tmp, (stat.st_atime, stat.st_mtime))
+        try:
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.debug("Could not precompress %s: %s", file, exc)
 
 
 def default_dist_dir() -> Path:
@@ -88,6 +127,11 @@ def _file_response(root: Path, file: Path, request: Request) -> FileResponse:
         headers["Cache-Control"] = _IMMUTABLE
     elif relative in _REVALIDATE:
         headers["Cache-Control"] = "no-cache"
+
+    if "range" not in request.headers and "gzip" in _accepted_encodings(
+        request.headers.get("accept-encoding", "")
+    ):
+        _ensure_gzip_sibling(root, file)
 
     mtime = file.stat().st_mtime
     fresh = []
