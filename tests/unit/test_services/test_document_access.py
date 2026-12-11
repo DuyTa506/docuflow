@@ -91,9 +91,9 @@ def test_document_without_owner_is_hidden_from_reviewer():
     assert not access.can_see(reviewer, Document(id="DOC_X", user_id=None, title="t"))
 
 
-def test_only_reviewer_and_admin_may_approve():
+def test_only_the_reviewer_may_approve():
     assert access.can_approve(User(role="REVIEWER"))
-    assert access.can_approve(User(role="ADMIN"))
+    assert not access.can_approve(User(role="ADMIN"))
     assert not access.can_approve(User(role="MEMBER"))
 
 

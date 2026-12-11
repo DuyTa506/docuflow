@@ -14,16 +14,16 @@ from api.dependencies import get_authorized_document, get_current_user, get_db, 
 from config.settings import settings
 from data.db_models import IntegrationJob, User
 from services import document_review_service as review
-from services.document_access import ADMIN, REVIEWER
+from services.document_access import REVIEWER
 from services.export_service import export_service
 from services.integration_delivery import deliver_mssql
 from workflows.activities.integration_activities import _sink
 
 router = APIRouter(prefix="/api/v2/documents", tags=["review"])
 
-# Approval and the library push belong to the reviewer ("Hiệu đính, phê duyệt") and ADMIN,
-# not to whoever uploaded the document.
-_approver = require_role(REVIEWER, ADMIN)
+# Approval and the library push belong to the reviewer ("Hiệu đính, phê duyệt") only:
+# not to whoever uploaded the document, and not to ADMIN, who manages accounts.
+_approver = require_role(REVIEWER)
 
 
 class ReviewRequest(BaseModel):
@@ -86,6 +86,8 @@ def sync_to_library(
     try:
         deliver_mssql(db, job, settings.integration_public_base_url, final=True, sink=sink)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Ghi sang thư viện thất bại: {type(exc).__name__}")
+        raise HTTPException(
+            status_code=502, detail=f"Ghi sang thư viện thất bại: {type(exc).__name__}"
+        )
     db.refresh(doc)
     return review.status_view(doc)

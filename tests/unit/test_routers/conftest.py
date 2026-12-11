@@ -105,6 +105,19 @@ def client(mock_db, member_user):
 
 
 @pytest.fixture
+def reviewer_user():
+    return _make_user(role="REVIEWER", group="LIBRARY", uid="USR_003")
+
+
+@pytest.fixture
+def reviewer_client(mock_db, reviewer_user):
+    app.dependency_overrides[get_current_user] = lambda: reviewer_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    yield TestClient(app, raise_server_exceptions=True)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
 def admin_client(mock_db, admin_user):
     app.dependency_overrides[get_current_user] = lambda: admin_user
     app.dependency_overrides[get_db] = lambda: mock_db

@@ -105,11 +105,13 @@ token cũ bằng token này rồi dựng lại menu theo claim mới. `/auth/log
 
 | API | MEMBER (chủ tài liệu) | REVIEWER | ADMIN |
 |---|---|---|---|
-| `PUT /documents/{id}/review` (duyệt / bỏ duyệt) | **403** (trước đây được) | ✓ | ✓ |
-| `POST /documents/{id}/library-sync` | **403** (trước đây được) | ✓ | ✓ |
+| `PUT /documents/{id}/review` (duyệt / bỏ duyệt) | **403** (trước đây được) | ✓ | **403** |
+| `POST /documents/{id}/library-sync` | **403** (trước đây được) | ✓ | **403** |
 | `POST/PATCH /documents/{id}/digest`, `PUT .../digest/admin`, `.../digest/termbase`, `.../digest/kind` | ✓ | ✓ | ✓ |
 | Mọi lệnh ghi khác dưới `/documents` (tải lên, chạy OCR/dịch/tổng thuật, tải lên bản thay thế, xóa, hủy…) | ✓ | **403** | ✓ |
 | Mọi lệnh đọc, tải xuống | ✓ | ✓ | ✓ |
+
+Chỉ REVIEWER được duyệt và đẩy sang thư viện. ADMIN quản lý tài khoản, không quyết định nội dung, nên hai API này trả 403 với ADMIN (từ 2026-12-11; trước đó ADMIN cũng được). Hệ thống cần ít nhất một tài khoản REVIEWER (group LIBRARY) đang hoạt động.
 
 `library-sync` giữ điều kiện cũ: 409 nếu tài liệu chưa duyệt hoặc không đến từ phần mềm thư viện.
 

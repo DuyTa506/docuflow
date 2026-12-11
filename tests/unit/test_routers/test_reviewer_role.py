@@ -1,7 +1,7 @@
 """The "Hiệu đính, phê duyệt" (REVIEWER) role over HTTP.
 
 A reviewer opens library documents and downloads every result, edits only the
-digest, and is the one (with ADMIN) who approves and pushes to the library. They
+digest, and is the only one who approves and pushes to the library. They
 cannot upload, run a stage, or replace OCR / translation text.
 """
 
@@ -15,19 +15,6 @@ from api.dependencies import get_authorized_document, get_current_user, get_db, 
 from serving.workflow_api import app
 
 from .conftest import _make_user
-
-
-@pytest.fixture
-def reviewer_user():
-    return _make_user(role="REVIEWER", group="LIBRARY", uid="USR_003")
-
-
-@pytest.fixture
-def reviewer_client(mock_db, reviewer_user):
-    app.dependency_overrides[get_current_user] = lambda: reviewer_user
-    app.dependency_overrides[get_db] = lambda: mock_db
-    yield TestClient(app, raise_server_exceptions=True)
-    app.dependency_overrides.clear()
 
 
 class TestReviewerWriteGuard:
@@ -147,13 +134,15 @@ class TestApprovalAndSync:
         # The digest's admin block is derived from the approval: the cached export is stale.
         exports.invalidate_digest_export.assert_called_once_with("DOC_001")
 
-    def test_admin_approves(self, admin_client):
-        with (
-            patch("serving.routers.review_router.review.set_approved", return_value=self.VIEW),
-            patch("serving.routers.review_router.export_service"),
-        ):
-            resp = admin_client.put("/api/v2/documents/DOC_001/review", json={"approved": False})
-        assert resp.status_code == 200
+    def test_admin_cannot_approve(self, admin_client):
+        # Approval is a content decision kept apart from user administration.
+        with patch("serving.routers.review_router.review.set_approved") as setter:
+            resp = admin_client.put("/api/v2/documents/DOC_001/review", json={"approved": True})
+        assert resp.status_code == 403
+        setter.assert_not_called()
+
+    def test_admin_cannot_sync(self, admin_client):
+        assert admin_client.post("/api/v2/documents/DOC_001/library-sync").status_code == 403
 
     def test_reviewer_reaches_the_sync_preconditions(self, reviewer_client):
         # Unapproved: the existing precondition answers, not the role check.
