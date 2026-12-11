@@ -304,6 +304,15 @@ def _reference_snippet(text: str, query: str, context: int = 100) -> str:
     return snippet
 
 
+def _selects(statement: str, column: str) -> bool:
+    """True when `column` is in the statement's select list (not only its WHERE).
+
+    Matches on the select list rather than on SQLAlchemy's label syntax, which
+    differs between 2.0 and 2.1."""
+    m = re.match(r"\s*SELECT\s+(.*?)\s+FROM\s", statement, re.S | re.I)
+    return bool(m) and re.search(re.escape(column) + r"(?![\w])", m.group(1)) is not None
+
+
 class TestSnippetCache:
     """Snippets cut from a text read once per row version, not once per search."""
 
@@ -397,8 +406,8 @@ class TestSnippetCache:
             "documents/DOC_950/normalized.md",
             "documents/DOC_950/translations/TR_950.md",
         ]
-        assert sum("digitized_texts.normalized_content AS" in s for s in statements) == 2
-        assert sum("translations.translated_content AS" in s for s in statements) == 2
+        assert sum(_selects(s, "digitized_texts.normalized_content") for s in statements) == 2
+        assert sum(_selects(s, "translations.translated_content") for s in statements) == 2
 
         # A new row version is read again, once.
         test_db_session.get(DigitizedText, "DT_950").normalized_content_key = "documents/x.md"
