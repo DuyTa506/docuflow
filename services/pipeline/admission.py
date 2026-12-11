@@ -64,7 +64,7 @@ def mark_queued(task, extra: Optional[dict] = None, message: str = "Đang chờ 
 
 
 def mark_dispatched(task) -> None:
-    from datetime import datetime
+    from utils.time_utils import utcnow
 
     meta = dict(task.progress_meta) if isinstance(task.progress_meta, dict) else {}
     if QUEUED_META_KEY not in meta:
@@ -73,7 +73,7 @@ def mark_dispatched(task) -> None:
     task.progress_meta = meta or None
     # Bump so reconcile grace is measured from dispatch, not insert — otherwise
     # a long-queued row can race-fail as "no workflow" right after unqueue.
-    task.updated_at = datetime.utcnow()
+    task.updated_at = utcnow()
 
 
 class AdmissionRejected(Exception):

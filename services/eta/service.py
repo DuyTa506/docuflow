@@ -13,6 +13,7 @@ from services.eta import digest, ocr, translation
 from services.eta.profiles import get_profile, profile_key, record_observation
 from services.eta.smoothing import clamp_step, ema, exceeds_hysteresis
 from services.eta.types import Estimate, terminal_eta, utc_iso
+from utils.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +173,7 @@ def update_eta(
 ) -> tuple[dict, dict]:
     """Advance private estimator state and return ``(public_eta, state)``."""
 
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     phase = str(meta.get("phase") or "active")
     existing = dict(task.eta_estimator_state or {})
     digest_root: Optional[dict] = None
@@ -390,7 +391,7 @@ def finish_eta(
     success: bool,
     now: Optional[datetime] = None,
 ) -> tuple[dict, dict]:
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     state = dict(task.eta_estimator_state or {})
     stage_states = state.get("stage_states")
     if isinstance(stage_states, dict):

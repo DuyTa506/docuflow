@@ -51,8 +51,7 @@ PyYAML>=6.0.0           # Config files
 
 # Authentication
 python-jose[cryptography]>=3.3.0   # JWT tokens
-passlib[bcrypt]>=1.7.4             # Password hashing
-bcrypt<5.0                         # Pin bcrypt 4.x for passlib compat
+bcrypt<5.0                         # Password hashing (services/auth_service.py)
 python-multipart>=0.0.31           # Form data / file uploads
 
 # Language Detection

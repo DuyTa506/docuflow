@@ -18,7 +18,6 @@ import json
 import logging
 import time
 import uuid
-from datetime import datetime
 from typing import Callable, Optional
 
 from sqlalchemy.orm import Session
@@ -27,6 +26,7 @@ from data.db_models import Document, IntegrationJob
 from services import document_review_service as review
 from services import integration_service as svc
 from utils.integration_security import sign_callback
+from utils.time_utils import utcnow
 from utils.url_safety import UnsafeUrl, validate_callback_url
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ def _record(db: Session, job: IntegrationJob, channel: str, status: str, attempt
     delivery[channel] = {
         "status": status,
         "attempts": attempt,
-        "at": datetime.utcnow().isoformat(timespec="seconds"),
+        "at": utcnow().isoformat(timespec="seconds"),
         "error": error,
     }
     job.delivery = delivery

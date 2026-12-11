@@ -136,6 +136,7 @@ def _create_default_admin(db_manager: DatabaseManager):
     """Create a default ADMIN user if none exists."""
     from data.db_models import User
     from data.id_generator import IdGenerator
+    from services.auth_service import AuthService
 
     with db_manager.session() as session:
         existing = session.query(User).filter(User.role == "ADMIN").first()
@@ -143,39 +144,33 @@ def _create_default_admin(db_manager: DatabaseManager):
             print(f"Admin user already exists: {existing.username}")
             return
 
-        try:
-            from passlib.context import CryptContext
-
-            password = settings.admin_password
-            prod = __import__("os").environ.get("DOCUFLOW_PROD", "").strip().lower() in (
-                "1",
-                "true",
-                "yes",
+        password = settings.admin_password
+        prod = __import__("os").environ.get("DOCUFLOW_PROD", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        if prod and password == "admin":
+            raise SystemExit(
+                "ADMIN_PASSWORD is still 'admin'. Set a real password in .env "
+                "before initializing a production database."
             )
-            if prod and password == "admin":
-                raise SystemExit(
-                    "ADMIN_PASSWORD is still 'admin'. Set a real password in .env "
-                    "before initializing a production database."
-                )
-            pwd_ctx = CryptContext(schemes=["bcrypt"], deprecated="auto")
-            admin_id = IdGenerator.next_id(session, "users")
-            admin = User(
-                id=admin_id,
-                username="admin",
-                password_hash=pwd_ctx.hash(password),
-                full_name="System Administrator",
-                group="LIBRARY",
-                role="ADMIN",
-                status="ACTIVE",
-            )
-            session.add(admin)
-            session.flush()
-            if password == "admin":
-                print("Default admin user created (username=admin, password=admin)")
-            else:
-                print("Admin user created (username=admin, password from ADMIN_PASSWORD)")
-        except ImportError:
-            print("passlib not installed — skipping default admin creation")
+        admin_id = IdGenerator.next_id(session, "users")
+        admin = User(
+            id=admin_id,
+            username="admin",
+            password_hash=AuthService.hash_password(password),
+            full_name="System Administrator",
+            group="LIBRARY",
+            role="ADMIN",
+            status="ACTIVE",
+        )
+        session.add(admin)
+        session.flush()
+        if password == "admin":
+            print("Default admin user created (username=admin, password=admin)")
+        else:
+            print("Admin user created (username=admin, password from ADMIN_PASSWORD)")
 
 
 def _seed_research_directions(db_manager: DatabaseManager):

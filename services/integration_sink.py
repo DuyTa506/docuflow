@@ -24,6 +24,8 @@ from typing import Optional
 
 import sqlalchemy as sa
 
+from utils.time_utils import utcnow
+
 _S = sa.Unicode
 _TEXT = sa.UnicodeText
 
@@ -118,7 +120,7 @@ class MssqlSink:
 
     def write(self, job: dict, result: Optional[dict] = None) -> None:
         """Upsert the job row and, when given, replace the job's results."""
-        now = datetime.utcnow()
+        now = utcnow()
         stages = job.get("stages") or {}
         job_row = {
             "ExternalId": job.get("external_id"),

@@ -8,23 +8,37 @@ Handles:
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
+import bcrypt
 from jose import JWTError, jwt
-from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 
 from config.settings import settings
 from data.db_models import User
 from data.id_generator import IdGenerator
 from services.document_access import REVIEWED_GROUP, REVIEWER, ROLES
+from utils.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+_BCRYPT_ROUNDS = 12
+_BCRYPT_MAX_BYTES = 72
+
+
+def _password_bytes(password: str) -> bytes:
+    """UTF-8 bytes bcrypt hashes: first 72 only, no NUL (as passlib did)."""
+    secret = password.encode("utf-8")
+    if b"\x00" in secret:
+        raise ValueError("bcrypt does not allow NULL bytes in password")
+    return secret[:_BCRYPT_MAX_BYTES]
+
+
 # Verified against when the username is unknown; matches no password anyone can type.
-_DUMMY_HASH = pwd_context.hash("not-a-real-account-password")
+_DUMMY_HASH = bcrypt.hashpw(
+    _password_bytes("not-a-real-account-password"), bcrypt.gensalt(_BCRYPT_ROUNDS)
+).decode("ascii")
 
 
 class AuthService:
@@ -34,18 +48,22 @@ class AuthService:
 
     @staticmethod
     def hash_password(password: str) -> str:
-        return pwd_context.hash(password)
+        return bcrypt.hashpw(_password_bytes(password), bcrypt.gensalt(_BCRYPT_ROUNDS)).decode(
+            "ascii"
+        )
 
     @staticmethod
     def verify_password(plain: str, hashed: str) -> bool:
-        return pwd_context.verify(plain, hashed)
+        if hashed is None:
+            return False
+        return bcrypt.checkpw(_password_bytes(plain), hashed.encode("ascii"))
 
     # ── Token utilities ─────────────────────────────────────────────
 
     @staticmethod
     def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
         to_encode = data.copy()
-        expire = datetime.utcnow() + (
+        expire = utcnow() + (
             expires_delta or timedelta(minutes=settings.jwt_access_token_expire_minutes)
         )
         to_encode.update({"exp": expire})

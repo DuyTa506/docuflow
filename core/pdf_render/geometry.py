@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Iterable, Optional, Sequence
+from typing import Optional
 
 # v3: facsimile/scan pages reuse the source page instead of re-rasterizing it,
 # so v2 exports cached in MinIO are a different (much heavier) artifact.
@@ -166,12 +166,6 @@ def stored_to_page_rect(
     return mapped.clamp(page_w, page_h)
 
 
-def page_rect_from_fitz(page) -> tuple[float, float, int]:
-    """Return (width, height, rotation) for a PyMuPDF page in visual space."""
-    rect = page.rect
-    return float(rect.width), float(rect.height), int(page.rotation or 0)
-
-
 @dataclass
 class ColumnBand:
     index: int
@@ -234,16 +228,3 @@ class PageScene:
 
     def reserved(self) -> list[Region]:
         return [r for r in self.regions if r.passthrough]
-
-
-def union_rects(rects: Sequence[Rect]) -> Optional[Rect]:
-    if not rects:
-        return None
-    acc = rects[0]
-    for r in rects[1:]:
-        acc = acc.union(r)
-    return acc
-
-
-def any_intersects(rect: Rect, others: Iterable[Rect], *, eps: float = 0.5) -> bool:
-    return any(rect.intersects(o, eps=eps) for o in others)

@@ -32,6 +32,7 @@ from services.translation_service import TranslationService
 from utils.content_storage import read_text_field
 from utils.integration_security import generate_api_key, generate_webhook_secret, hash_api_key
 from utils.library_formats import to_dublin_core, to_marcxml
+from utils.time_utils import utcnow
 from utils.upload_convert import convert_upload
 
 logger = logging.getLogger(__name__)
@@ -93,7 +94,7 @@ def authenticate(db: Session, api_key: Optional[str]) -> Optional[IntegrationCli
     )
     if client is None or client.status != "ACTIVE":
         return None
-    client.last_used_at = datetime.utcnow()
+    client.last_used_at = utcnow()
     db.commit()
     return client
 
@@ -243,7 +244,7 @@ def refresh_job(db: Session, job: IntegrationJob) -> bool:
     job.status = status
     job.error = _failure_reason(db, doc.id, stages)
     if status in ("COMPLETED", "PARTIAL", "FAILED") and job.completed_at is None:
-        job.completed_at = datetime.utcnow()
+        job.completed_at = utcnow()
     db.commit()
     return True
 

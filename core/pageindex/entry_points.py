@@ -18,7 +18,7 @@ from typing import Dict, Optional
 from .core import MarkdownParser, MarkdownTreeBuilder, TreeOptimizer
 from .llm import LLMClientFactory
 from .processors import MarkdownProcessor
-from .utils import ConfigLoader, get_pdf_name
+from .utils import ConfigLoader
 
 
 async def _md_to_tree_async(

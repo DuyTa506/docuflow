@@ -1,7 +1,7 @@
 """Shared activity input and helpers."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Optional
 
 from temporalio import activity
@@ -18,6 +18,7 @@ from services.pipeline.mirror import (
 )
 from services.pipeline.stage_runners import ensure_extracted
 from services.progress_reporting import progress_context
+from utils.time_utils import utcnow
 
 
 @dataclass
@@ -127,7 +128,7 @@ def _tree_index_fresh(document_id: str) -> bool:
         quality = config.get("tree_quality") or {}
         if quality.get("ok") is False:
             return False
-        age = datetime.utcnow() - row.created_at
+        age = utcnow() - row.created_at
         return age < timedelta(hours=settings.tree_index_max_age_hours)
 
 

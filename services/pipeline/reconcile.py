@@ -18,6 +18,7 @@ from enum import Enum
 from typing import Optional, Sequence
 
 from config.settings import settings
+from utils.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ async def reconcile_document_tasks(document_id: str) -> int:
     The DB reads and writes run in a worker thread; only Temporal calls stay
     on the event loop.
     """
-    now = datetime.utcnow()
+    now = utcnow()
     snapshot = await asyncio.to_thread(_open_task_snapshot, document_id)
     if snapshot is None:
         return 0

@@ -1,12 +1,12 @@
 """Update documents.pipeline_* mirror for UI polling."""
 
-from datetime import datetime
 from typing import Optional
 
 from data.database import get_db_manager
 from data.db_models import Document, Task
 from services.pipeline.constants import STAGE_LABELS, STAGE_WEIGHTS, aggregate_progress
 from services.task_manager import TaskManager
+from utils.time_utils import utcnow
 
 
 def update_pipeline_mirror(
@@ -42,7 +42,7 @@ def update_pipeline_mirror(
         if quality_report is not None:
             doc.quality_report = quality_report
 
-        doc.updated_at = datetime.utcnow()
+        doc.updated_at = utcnow()
 
         if parent_task_id:
             task = db.query(Task).filter(Task.id == parent_task_id).with_for_update().first()

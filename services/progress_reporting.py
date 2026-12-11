@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional
 
 from data.database import get_db_manager
@@ -16,24 +15,6 @@ ProgressSink = Callable[[int, str, dict], None]
 _sink: ContextVar[Optional[ProgressSink]] = ContextVar("progress_sink", default=None)
 _defaults: ContextVar[dict] = ContextVar("progress_defaults", default={})
 _task_id: ContextVar[Optional[str]] = ContextVar("progress_task_id", default=None)
-
-
-@dataclass(frozen=True)
-class ProgressSnapshot:
-    pipeline: str
-    phase: str = "active"
-    mode: Optional[str] = None
-    stage: Optional[str] = None
-    unit_kind: Optional[str] = None
-    units_done: Optional[int] = None
-    units_total: Optional[int] = None
-    attempt: int = 1
-    target_language: Optional[str] = None
-    feature_bucket: Optional[str] = None
-    checkpoint_units: Optional[int] = None
-
-    def as_dict(self) -> dict:
-        return sanitize_progress_meta({"version": PROGRESS_VERSION, **self.__dict__}) or {}
 
 
 @contextmanager
