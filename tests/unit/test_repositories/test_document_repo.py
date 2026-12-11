@@ -1,6 +1,7 @@
 """Unit tests for DocumentRepository bulk-delete helpers."""
 
 import uuid
+from unittest.mock import patch
 
 from sqlalchemy import func, select
 
@@ -154,6 +155,16 @@ class TestClearExtractionArtifacts:
         assert updated is not None
         assert updated.normalized_content == "user correction"
         assert updated.text_overridden is True
+
+    def test_update_digitized_text_resyncs_the_offloaded_search_vector(self, test_db_session):
+        """An uploaded correction is inline text: a MinIO-era vector must not linger."""
+        doc_id = _seed_document(test_db_session)
+        repo = DocumentRepository(test_db_session)
+
+        with patch("data.repositories.document_repo.sync_offloaded_vector") as sync:
+            updated = repo.update_digitized_text(doc_id, "user correction")
+
+        sync.assert_called_once_with(test_db_session, updated)
 
 
 class TestGetPages:

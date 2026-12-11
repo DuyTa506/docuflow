@@ -7,6 +7,7 @@ from typing import List, Optional
 from sqlalchemy.orm import Session, defer
 
 from data.db_models import Translation
+from data.search_vectors import sync_offloaded_vector
 
 
 class TranslationRepository:
@@ -15,16 +16,22 @@ class TranslationRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def get(self, translation_id: str, document_id: str) -> Optional[Translation]:
-        """Return a single translation by ID scoped to a document."""
-        return (
-            self.db.query(Translation)
-            .filter(
-                Translation.id == translation_id,
-                Translation.document_id == document_id,
+    def get(
+        self, translation_id: str, document_id: str, *, load_blobs: bool = True
+    ) -> Optional[Translation]:
+        """Return a single translation by ID scoped to a document.
+
+        ``load_blobs=False`` leaves the MB-sized blobs unloaded until read.
+        """
+        query = self.db.query(Translation)
+        if not load_blobs:
+            query = query.options(
+                defer(Translation.translated_content), defer(Translation.translated_elements)
             )
-            .first()
-        )
+        return query.filter(
+            Translation.id == translation_id,
+            Translation.document_id == document_id,
+        ).first()
 
     def list(self, document_id: str) -> List[Translation]:
         """Return one translation per target_language (most recent).
@@ -63,6 +70,7 @@ class TranslationRepository:
             t.translated_file_path = None
             t.translation_mode = None
             t.status = "PENDING_REVIEW"
+            sync_offloaded_vector(self.db, t)
             self.db.commit()
             self.db.refresh(t)
         return t
