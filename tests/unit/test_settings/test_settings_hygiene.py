@@ -41,3 +41,14 @@ def test_extraction_worker_uses_extraction_max_activities():
     assert settings.docling_slots == 4
     assert settings.docling_do_formula_enrichment is False
     assert settings.deepseek_formula_enrichment is True
+
+
+def test_export_defaults_match_production():
+    """A fresh install exports large books the way production does (spatial DOCX
+    up to 1000 pages / 20000 elements, images embedded up to 5000 elements)."""
+    from config.settings import Settings
+
+    fields = Settings.model_fields
+    assert fields["ocr_download_spatial_max_elements"].default == 20000
+    assert fields["ocr_download_spatial_max_pages"].default == 1000
+    assert fields["export_spatial_embed_images_max_elements"].default == 5000

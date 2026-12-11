@@ -69,3 +69,21 @@ def test_build_context_leaves_out_secrets_and_bulk_data():
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").split()
     for entry in (".env*", "backups", "SETUPS", "datasets", "E2E_Test", "*.rar"):
         assert entry in ignored, entry
+
+
+def test_temporal_keeps_workflow_history_a_week():
+    env = _compose()["services"]["temporal"]["environment"]
+    assert env["DEFAULT_NAMESPACE_RETENTION"] == "168h"
+
+
+def test_llama_compose_takes_its_api_key_from_the_environment():
+    """The tracked llama compose file must not carry a key, not even as a fallback."""
+    llms = yaml.safe_load((ROOT / "SETUPS/llms/docker-compose.yml").read_text(encoding="utf-8"))
+    required = "${LLAMA_API_KEY:?"
+    for name, svc in llms["services"].items():
+        command = svc.get("command") or ""
+        if "--api-key" in command:
+            assert f"--api-key {required}" in command, name
+        for entry in svc.get("environment") or []:
+            if entry.startswith("LLAMA_API_KEY="):
+                assert entry.startswith(f"LLAMA_API_KEY={required}"), name

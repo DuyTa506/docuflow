@@ -298,6 +298,9 @@ class TranslationResponse(BaseModel):
     total_pages: Optional[int] = None
     page_from: Optional[int] = None
     page_to: Optional[int] = None
+    # Units kept in the source language because the model's output was unusable
+    # (wrong language / degenerate). None: none recorded.
+    degraded_units: Optional[int] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

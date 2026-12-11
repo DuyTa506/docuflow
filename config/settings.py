@@ -319,16 +319,16 @@ class Settings(BaseSettings):
 
     # Spatial OCR export is O(n) in layout elements; cap keeps download fast on large docs.
     ocr_download_spatial_max_elements: int = Field(
-        default=2500,
+        default=20000,
         env="OCR_DOWNLOAD_SPATIAL_MAX_ELEMENTS",
     )
     ocr_download_spatial_max_pages: int = Field(
-        default=200,
+        default=1000,
         env="OCR_DOWNLOAD_SPATIAL_MAX_PAGES",
         description="Above this page count, DOCX download uses markdown path (faster)",
     )
     export_spatial_embed_images_max_elements: int = Field(
-        default=800,
+        default=5000,
         env="EXPORT_SPATIAL_EMBED_IMAGES_MAX_ELEMENTS",
         description="Above this, spatial DOCX skips MinIO image embed (text only)",
     )

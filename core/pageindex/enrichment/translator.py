@@ -122,6 +122,10 @@ class StructuredTranslator(BaseEnricher):
     # rare past header/footer scale and the dict would just hold memory.
     _MEMO_MAX_CHARS = 500
 
+    # A degraded run keeps its count in full but only this many example units.
+    _DEGRADED_SAMPLE_LIMIT = 20
+    _DEGRADED_SAMPLE_CHARS = 200
+
     def __init__(
         self,
         llm_client,
@@ -148,6 +152,10 @@ class StructuredTranslator(BaseEnricher):
         # Units whose output failed validation after retries and fell back
         # to source text — surfaced in the task result for transparency.
         self.degraded_units = 0
+        self.degraded_samples: List[Dict[str, str]] = []
+        # Set by the caller so a degraded unit can be traced back to its run.
+        self.document_id: Optional[str] = None
+        self.translation_id: Optional[str] = None
         # Per-run translation memo: (kind, normalized_text) → asyncio.Future.
         # Instance is created per translation run, so scope/invalidations
         # are automatic.
@@ -306,9 +314,27 @@ TRANSLATED TEXT:"""
                 )
                 return "\n\n".join(parts)
 
-        logger.warning("Translation unit degraded to source text after retries (%s)", reason)
-        self.degraded_units += 1
+        self._note_degraded(reason, text)
         return (output or text).strip()
+
+    def _note_degraded(self, reason: str, source: str) -> None:
+        logger.warning(
+            "Translation unit degraded to source text after retries (%s) doc=%s translation=%s",
+            reason,
+            self.document_id,
+            self.translation_id,
+        )
+        self.degraded_units += 1
+        if len(self.degraded_samples) < self._DEGRADED_SAMPLE_LIMIT:
+            self.degraded_samples.append(
+                {"reason": reason, "text": source.strip()[: self._DEGRADED_SAMPLE_CHARS]}
+            )
+
+    def degraded_report(self) -> Optional[Dict[str, Any]]:
+        """{"count", "samples"} for the Translation row; None when nothing degraded."""
+        if not self.degraded_units:
+            return None
+        return {"count": self.degraded_units, "samples": list(self.degraded_samples)}
 
     async def _translate_toc_lines(self, text: str) -> str:
         """Translate a TOC/index block as small line batches (order preserved)."""
@@ -549,7 +575,7 @@ Translated title:"""
             max_tokens=self._output_budget(title),
         )
         if reason is not None:
-            self.degraded_units += 1
+            self._note_degraded(reason, title)
             return (output or title).strip()
         return output.strip()
 
