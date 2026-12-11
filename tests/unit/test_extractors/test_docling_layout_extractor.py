@@ -64,20 +64,32 @@ class TestConverterIsSharedAcrossDocuments:
     def test_two_documents_share_one_converter(self):
         from unittest.mock import patch
 
-        with patch("docling.document_converter.DocumentConverter") as converter_cls:
+        import services.extractors.docling_layout_extractor as mod
+
+        # Patch the builder, not Docling's classes: newer Docling validates
+        # PdfFormatOption with isinstance() against its own types.
+        with (
+            patch.dict(mod._shared_converters, clear=True),
+            patch.object(
+                DoclingLayoutExtractor, "_new_converter", side_effect=lambda: object()
+            ) as build,
+        ):
             first = DoclingLayoutExtractor("/fake/a.pdf")._build_converter()
             second = DoclingLayoutExtractor("/fake/b.pdf")._build_converter()
 
         assert first is second
-        assert converter_cls.call_count == 1
+        assert build.call_count == 1
 
     def test_changed_options_build_a_new_converter(self):
         from unittest.mock import patch
 
+        import services.extractors.docling_layout_extractor as mod
         from config.settings import settings
 
-        with patch("docling.document_converter.DocumentConverter") as converter_cls:
-            converter_cls.side_effect = lambda **kw: object()
+        with (
+            patch.dict(mod._shared_converters, clear=True),
+            patch.object(DoclingLayoutExtractor, "_new_converter", side_effect=lambda: object()),
+        ):
             first = DoclingLayoutExtractor("/fake/a.pdf")._build_converter()
             with patch.object(settings, "docling_table_mode", "accurate"):
                 second = DoclingLayoutExtractor("/fake/b.pdf")._build_converter()
