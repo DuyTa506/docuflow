@@ -55,6 +55,48 @@ class TestConvertPipelineOptions:
         assert kwargs["do_formula_enrichment"] is False
 
 
+class TestConverterIsSharedAcrossDocuments:
+    """Each document built its own DocumentConverter, so every extraction paid
+    the Docling model load (~1 s, ~1.5 GB RSS per concurrent document) again.
+    Docling's StandardPdfPipeline is thread-safe per convert() call, so one
+    converter per option set serves every document in the worker."""
+
+    def test_two_documents_share_one_converter(self):
+        from unittest.mock import patch
+
+        import services.extractors.docling_layout_extractor as mod
+
+        # Patch the builder, not Docling's classes: newer Docling validates
+        # PdfFormatOption with isinstance() against its own types.
+        with (
+            patch.dict(mod._shared_converters, clear=True),
+            patch.object(
+                DoclingLayoutExtractor, "_new_converter", side_effect=lambda: object()
+            ) as build,
+        ):
+            first = DoclingLayoutExtractor("/fake/a.pdf")._build_converter()
+            second = DoclingLayoutExtractor("/fake/b.pdf")._build_converter()
+
+        assert first is second
+        assert build.call_count == 1
+
+    def test_changed_options_build_a_new_converter(self):
+        from unittest.mock import patch
+
+        import services.extractors.docling_layout_extractor as mod
+        from config.settings import settings
+
+        with (
+            patch.dict(mod._shared_converters, clear=True),
+            patch.object(DoclingLayoutExtractor, "_new_converter", side_effect=lambda: object()),
+        ):
+            first = DoclingLayoutExtractor("/fake/a.pdf")._build_converter()
+            with patch.object(settings, "docling_table_mode", "accurate"):
+                second = DoclingLayoutExtractor("/fake/b.pdf")._build_converter()
+
+        assert first is not second
+
+
 class TestBboxHelpers:
     def test_prov_bbox_to_top_left(self):
         bbox = SimpleNamespace(l=10.0, t=800.0, r=100.0, b=780.0)

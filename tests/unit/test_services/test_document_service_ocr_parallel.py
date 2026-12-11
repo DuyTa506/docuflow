@@ -387,3 +387,117 @@ class TestCleanReExtractionClearsOcrFailures:
         assert doc.quality_report["ocr_failures"] == {"pages": [7], "count": 1}
         assert doc.quality_report["warnings"][0] == "other"
         assert "7" in doc.quality_report["warnings"][1]
+
+
+class TestScannedPagesOverlapTheTextPhase:
+    """A hybrid PDF used to finish every Docling text window (CPU) before its
+    first scanned page reached vLLM (GPU), so each resource idled while the
+    other worked: 13 s of a 64 s run on a 60-page DOC_008 slice."""
+
+    async def _run_hybrid(self, text_phase, ocr_extract):
+        from services.document_service import DocumentService
+
+        class FakeOcrExtractor:
+            def __init__(self, client, file_path):
+                self.page_result = None
+                self.recovered = False
+
+            async def extract_page(self, page_number, **_kwargs):
+                await ocr_extract(page_number)
+                result = MagicMock()
+                result.page_number = page_number
+                result.markdown = f"page{page_number}"
+                result.layout_elements = []
+                self.page_result = result
+                return []
+
+        page_store = []
+        mock_session = MagicMock()
+        mock_doc = MagicMock(source_language="en", quality_report=None)
+
+        def query_side_effect(*args):
+            q = MagicMock()
+            if len(args) == 2:
+                q.filter.return_value.order_by.return_value.all.return_value = sorted(page_store)
+            else:
+                q.filter.return_value.first.return_value = mock_doc
+                q.filter.return_value.all.return_value = []
+                q.filter.return_value.order_by.return_value.all.return_value = []
+                q.filter.return_value.order_by.return_value.first.return_value = None
+            return q
+
+        mock_session.query.side_effect = query_side_effect
+        mock_db_manager = MagicMock()
+        mock_db_manager.session.side_effect = lambda: _session_cm(mock_session)
+
+        async def fake_text_phase(self, *, pages, save_page, on_page_done, **_kw):
+            await text_phase()
+            for page in pages:
+                page_store.append((page, f"page{page}"))
+                on_page_done()
+
+        with (
+            patch("services.extractors.docling_pdf_extractor.DoclingPdfExtractor") as MockPdf,
+            patch(
+                "services.extractors.docling_pdf_extractor.classify_pages",
+                return_value={1: "text", 2: "scanned", 3: "text"},
+            ),
+            patch("services.extractors.ocr_extractor.OcrExtractor", FakeOcrExtractor),
+            patch("services.document_service.DocumentService._extract_text_pages", fake_text_phase),
+            patch("services.extractors.docling_layout_extractor.DoclingLayoutExtractor"),
+            patch("services.storage_service.DocumentStorageService") as MockStorage,
+            patch("openai.AsyncOpenAI"),
+            patch("services.document_service.DigitizedText", MagicMock()),
+            patch("services.stage_dispatch.submit_stage", new_callable=AsyncMock),
+            patch("data.repositories.DocumentRepository") as MockRepo,
+        ):
+            MockPdf.return_value._doc = MagicMock()
+            MockRepo.return_value.count_elements.return_value = 0
+            MockStorage.return_value.save_page_result = MagicMock(
+                side_effect=lambda document_id, page_result, page_type: page_store.append(
+                    (page_result.page_number, page_result.markdown)
+                )
+            )
+            return await DocumentService()._run_extraction_body(
+                "DOC_TEST",
+                file_path="/tmp/fake.pdf",
+                fmt="pdf",
+                total_pages=3,
+                task_id=None,
+                db_manager=mock_db_manager,
+            )
+
+    @pytest.mark.asyncio
+    async def test_scanned_ocr_runs_while_docling_converts(self):
+        ocr_started = asyncio.Event()
+
+        async def text_phase():
+            await asyncio.wait_for(ocr_started.wait(), timeout=1.0)
+
+        async def ocr_extract(page_number):
+            ocr_started.set()
+
+        result = await self._run_hybrid(text_phase, ocr_extract)
+
+        assert result["pages_processed"] == 3
+
+    @pytest.mark.asyncio
+    async def test_a_failing_phase_cancels_the_other_and_keeps_its_error(self):
+        """Temporal must see the original exception (its type drives retry vs
+        non-retryable), and the sibling must not keep writing pages."""
+        text_cancelled = asyncio.Event()
+
+        async def text_phase():
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                text_cancelled.set()
+                raise
+
+        async def ocr_extract(page_number):
+            raise RuntimeError("vLLM down")
+
+        with pytest.raises(RuntimeError, match="vLLM down"):
+            await self._run_hybrid(text_phase, ocr_extract)
+
+        assert text_cancelled.is_set()

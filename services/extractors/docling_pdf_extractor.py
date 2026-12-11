@@ -108,12 +108,24 @@ def classify_pages(docling_doc, threshold: int = 50) -> Dict[int, str]:
     fluency over en/zh/ru/vi character n-grams decides whether Docling may
     trust the layer or DeepSeek OCR must re-read the page image.
     """
+    from docling_parse.pdf_parser import ContentConfig, ContentLevel
+
     from config.settings import settings
     from services.extractors.text_layer_quality import classify_extracted_text
 
+    # Only the text lines are read. The default config also builds Python
+    # objects for every char, word, shape and bitmap: 4x slower on DOC_008.
+    lines_only = ContentConfig(
+        char_cells_content_level=ContentLevel.COMPUTE,
+        word_cells_content_level=ContentLevel.SKIP,
+        line_cells_content_level=ContentLevel.COMPUTE_AND_MATERIALIZE,
+        shapes_content_level=ContentLevel.SKIP,
+        bitmaps_content_level=ContentLevel.SKIP,
+        include_bitmap_bytes=False,
+    )
     result: Dict[int, str] = {}
     quality_gate = bool(settings.pdf_text_quality_gate)
-    for page_no, page in docling_doc.iterate_pages():
+    for page_no, page in docling_doc.iterate_pages(content_config=lines_only):
         text = "".join(c.text or "" for c in page.textline_cells)
         result[page_no] = classify_extracted_text(
             text, min_chars=threshold, quality_gate=quality_gate
