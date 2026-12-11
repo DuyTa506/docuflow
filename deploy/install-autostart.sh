@@ -126,6 +126,17 @@ if [[ -f "$ROOT/deploy/docuflow-warm-exports.timer" ]]; then
   sudo systemctl enable docuflow-warm-exports.timer
   ok "systemd: docuflow-warm-exports.timer enabled (04:00 daily)"
 fi
+install_systemd_unit docuflow-disk-guard
+if [[ -f "$ROOT/deploy/docuflow-disk-guard.timer" ]]; then
+  tmp="$(mktemp)"
+  sed -e "s|@@DOCUFLOW_ROOT@@|$ROOT|g" \
+      -e "s|@@SERVICE_USER@@|$SERVICE_USER|g" \
+      "$ROOT/deploy/docuflow-disk-guard.timer" > "$tmp"
+  sudo cp "$tmp" /etc/systemd/system/docuflow-disk-guard.timer
+  rm -f "$tmp"
+  sudo systemctl enable docuflow-disk-guard.timer
+  ok "systemd: docuflow-disk-guard.timer enabled (hourly, acts below 30 GB free)"
+fi
 
 sudo systemctl daemon-reload
 

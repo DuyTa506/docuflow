@@ -1,0 +1,14 @@
+[Unit]
+Description=DocuFlow: free NVMe space when it runs low (archive idle documents to the HDD sooner)
+After=docuflow-infra.service
+
+[Service]
+Type=oneshot
+User=@@SERVICE_USER@@
+Group=@@SERVICE_USER@@
+WorkingDirectory=@@DOCUFLOW_ROOT@@
+EnvironmentFile=-@@DOCUFLOW_ROOT@@/.env
+Environment=PATH=@@SERVICE_HOME@@/.local/bin:@@SERVICE_HOME@@/anaconda3/bin:/usr/local/bin:/usr/bin:/bin
+Nice=10
+IOSchedulingClass=idle
+ExecStart=/bin/bash @@DOCUFLOW_ROOT@@/deploy/disk-guard.sh
