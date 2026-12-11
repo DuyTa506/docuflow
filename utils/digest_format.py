@@ -59,11 +59,6 @@ def split_block_lines(text: str | None) -> list[str]:
     return [line.strip() for line in strip_block_markdown(text).splitlines() if line.strip()]
 
 
-def split_paragraphs(text: str | None) -> list[str]:
-    """As above but flattened — for callers that can only take plain strings."""
-    return [line.strip() for line in (plain_text(text)).splitlines() if line.strip()]
-
-
 # Vietnamese label for each structural unit kind `match_chapter_heading` detects.
 # Printing an appendix as "Chương 10" states a falsehood in an official document,
 # and the unit kind is already known — nothing here has to be guessed.

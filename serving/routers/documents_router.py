@@ -373,6 +373,7 @@ def get_document(
         updated_at=doc.updated_at.isoformat() if doc.updated_at else None,
         **review_fields(doc),
         digest_length=normalize_digest_length(getattr(doc, "digest_length", None)),
+        ocr_quality=DocumentRepository(db).page_quality_summary(doc.id),
     )
 
 
@@ -679,6 +680,7 @@ def get_document_pages(
             markdown_content=p.markdown_content,
             image_width=p.image_width,
             image_height=p.image_height,
+            ocr_quality=p.ocr_quality,
         )
         for p in pages
     ]

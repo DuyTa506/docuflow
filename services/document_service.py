@@ -94,6 +94,18 @@ def _save_degenerate_ocr_page(db_manager, document_id: str, page_num: int) -> No
             layout_dicts=[],
             page_type=OCR_FAILED_PAGE_TYPE,
         )
+        _stamp_page_quality(db, document_id, page_num, "", page_type=OCR_FAILED_PAGE_TYPE)
+
+
+def _stamp_page_quality(
+    db, document_id: str, page_num: int, markdown: str, *, page_type, recovered=False, image=None
+) -> None:
+    """Store the page's ``ocr_quality`` flag right after the page itself."""
+    from data.repositories import DocumentRepository
+    from services.extractors.ocr_extractor import classify_page_quality
+
+    quality = classify_page_quality(markdown, page_type=page_type, recovered=recovered, image=image)
+    DocumentRepository(db).set_page_ocr_quality(document_id, page_num, quality)
 
 
 def _ocr_failure_warning(pages: list[int]) -> str:
@@ -678,6 +690,8 @@ class DocumentService(BaseTaskService):
                         markdown_content=page_markdown,
                         layout_dicts=layout_dicts,
                     )
+                    # Native DOCX text, like a PDF text layer.
+                    _stamp_page_quality(db, document_id, page_num, page_markdown, page_type="text")
 
                 element_count += len(layout_dicts)
 
@@ -860,6 +874,14 @@ class DocumentService(BaseTaskService):
                             page_type="text",
                             **fields,
                         )
+                        _stamp_page_quality(
+                            db,
+                            document_id,
+                            page_number,
+                            fields.get("markdown_content"),
+                            page_type="text",
+                            image=fields.get("page_image_b64"),
+                        )
 
                 await self._extract_text_pages(
                     file_path=file_path,
@@ -908,6 +930,15 @@ class DocumentService(BaseTaskService):
                         DocumentStorageService(db).save_page_result(
                             document_id, page_result, page_type="scanned"
                         )
+                        _stamp_page_quality(
+                            db,
+                            document_id,
+                            page_num,
+                            page_result.markdown,
+                            page_type="scanned",
+                            recovered=extractor.recovered,
+                            image=page_result.image_base64,
+                        )
                 elif unified_elements:
                     layout_dicts = [e.to_layout_element_dict() for e in unified_elements]
                     page_markdown = "\n\n".join(e.text for e in unified_elements if e.text)
@@ -918,6 +949,14 @@ class DocumentService(BaseTaskService):
                             markdown_content=page_markdown,
                             layout_dicts=layout_dicts,
                             page_type="scanned",
+                        )
+                        _stamp_page_quality(
+                            db,
+                            document_id,
+                            page_num,
+                            page_markdown,
+                            page_type="scanned",
+                            recovered=extractor.recovered,
                         )
                 _bump_progress()
                 return page_num
@@ -1003,6 +1042,15 @@ class DocumentService(BaseTaskService):
                     with db_manager.session() as db:
                         storage = DocumentStorageService(db)
                         storage.save_page_result(document_id, page_result, page_type="scanned")
+                        _stamp_page_quality(
+                            db,
+                            document_id,
+                            1,
+                            page_result.markdown,
+                            page_type="scanned",
+                            recovered=ocr_extractor.recovered,
+                            image=page_result.image_base64,
+                        )
                     element_count += len(page_result.layout_elements or [])
                 elif unified_elements:
                     layout_dicts = [e.to_layout_element_dict() for e in unified_elements]
@@ -1014,6 +1062,14 @@ class DocumentService(BaseTaskService):
                             markdown_content=page_markdown,
                             layout_dicts=layout_dicts,
                             page_type="scanned",
+                        )
+                        _stamp_page_quality(
+                            db,
+                            document_id,
+                            1,
+                            page_markdown,
+                            page_type="scanned",
+                            recovered=ocr_extractor.recovered,
                         )
                     element_count += len(layout_dicts)
 

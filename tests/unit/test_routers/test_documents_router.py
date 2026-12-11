@@ -256,6 +256,10 @@ class TestGetDocument:
         mock_doc = _doc()
         with patch("serving.routers.documents_router.DocumentRepository") as MockRepo:
             MockRepo.return_value.get.return_value = mock_doc
+            MockRepo.return_value.page_quality_summary.return_value = {
+                "counts": {"ok": 5},
+                "reocr_pages": [],
+            }
             resp = client.get("/api/v2/documents/DOC_001")
         assert resp.status_code == 200
         assert resp.json()["id"] == "DOC_001"
@@ -691,6 +695,7 @@ class TestGetDocumentPages:
         mock_page.markdown_content = "# Heading"
         mock_page.image_width = 800
         mock_page.image_height = 1200
+        mock_page.ocr_quality = "ok"
         with patch("serving.routers.documents_router.DocumentRepository") as MockRepo:
             mock_repo = MagicMock()
             MockRepo.return_value = mock_repo

@@ -226,6 +226,35 @@ class DocumentRepository:
             return None
         return sum(1 for t in types if t in SCAN_LIKE_PAGE_TYPES)
 
+    def set_page_ocr_quality(self, document_id: str, page_number: int, quality) -> None:
+        """Stamp one page's ``ocr_quality`` flag (commit is the caller's)."""
+        self.db.query(Page).filter(
+            Page.document_id == document_id, Page.page_number == page_number
+        ).update({Page.ocr_quality: quality}, synchronize_session=False)
+
+    def page_quality_summary(self, document_id: str) -> dict:
+        """Pages per ``ocr_quality`` flag (NULL → ``unknown``) and the page numbers
+        worth re-OCRing: ink but no text (``empty_text``) or still ``degenerate``."""
+        rows = (
+            self.db.query(Page.ocr_quality, func.count(Page.id))
+            .filter(Page.document_id == document_id)
+            .group_by(Page.ocr_quality)
+            .all()
+        )
+        reocr = (
+            self.db.query(Page.page_number)
+            .filter(
+                Page.document_id == document_id,
+                Page.ocr_quality.in_(("empty_text", "degenerate")),
+            )
+            .order_by(Page.page_number)
+            .all()
+        )
+        return {
+            "counts": {(flag or "unknown"): int(n) for flag, n in rows},
+            "reocr_pages": [r[0] for r in reocr],
+        }
+
     # ── Layout elements ─────────────────────────────────────────────
 
     def count_elements(self, document_id: str, label: Optional[str] = None) -> int:

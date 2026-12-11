@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from dataclasses import dataclass
 from typing import Optional, Tuple
 
 from sqlalchemy.orm import Session
@@ -107,6 +108,22 @@ def slice_pdf_page(pdf_bytes: bytes, page_number: int) -> Optional[bytes]:
     finally:
         out.close()
         src.close()
+
+
+@dataclass(frozen=True)
+class WarmTarget:
+    """One export a default ("auto") download serves, and the keys it is served from.
+
+    ``alt_keys`` also count as warm: an "auto" PDF whose facsimile/layout render failed
+    its quality check is stored as reflow, and rebuilding it nightly would change nothing.
+    """
+
+    kind: str  # ocr_docx, ocr_pdf, normalized_docx, normalized_pdf, translation_docx/_pdf
+    fmt: str
+    key: str
+    alt_keys: tuple[str, ...] = ()
+    content_type: Optional[str] = None  # ocr | normalized; None for a translation
+    translation_id: Optional[str] = None
 
 
 class ExportService:
@@ -967,6 +984,87 @@ class ExportService:
                 self.summary_export_key(document_id, summary.id)
             )
         return status
+
+    # ── Background warm pass (scripts/warm_exports.py) ────────────────
+
+    def warm_targets(self, db: Session, doc: Document) -> list[WarmTarget]:
+        """What post-extraction/-translation prebuild caches, keyed as an "auto" download
+        looks it up (same resolution as ``export_cache_status``). DB reads only."""
+        from utils.export_paths import resolve_ocr_pdf_mode, resolve_translation_pdf_mode
+
+        def _alts(key: str, alt: str) -> tuple[str, ...]:
+            return () if alt == key else (alt,)
+
+        targets: list[WarmTarget] = []
+        dt = DocumentRepository(db).get_digitized_text(doc.id, load_blobs=False)
+        if dt is not None and not is_native_word_document(doc.format):
+            docx_mode = self._effective_ocr_mode(db, doc, "auto", fmt="docx")
+            pdf_mode = self._effective_ocr_mode(db, doc, "auto", fmt="pdf")
+            token = resolve_ocr_pdf_mode("auto", has_spatial=pdf_mode in ("layout", "spatial"))
+            for ct in ("ocr", "normalized"):
+                key = self.ocr_export_key(doc.id, content_type=ct, mode=docx_mode, fmt="docx")
+                targets.append(WarmTarget(f"{ct}_docx", "docx", key, content_type=ct))
+                if ct == "ocr" or dt.text_overridden:
+                    key, alt = (
+                        self.ocr_export_key(
+                            doc.id, content_type=ct, mode=pdf_mode, fmt="pdf", pdf_mode=m
+                        )
+                        for m in (token, "reflow")
+                    )
+                    targets.append(
+                        WarmTarget(f"{ct}_pdf", "pdf", key, _alts(key, alt), content_type=ct)
+                    )
+
+        translations = (
+            db.query(Translation)
+            .filter(Translation.document_id == doc.id, Translation.status == "COMPLETED")
+            .order_by(Translation.created_at)
+            .all()
+        )
+        for trans in translations:
+            spatial = trans.translation_mode in ("element_based", "block_based")
+            token = resolve_translation_pdf_mode("auto", has_spatial=spatial)
+            key = self.translation_export_key(doc.id, trans.id, "docx")
+            targets.append(WarmTarget("translation_docx", "docx", key, translation_id=trans.id))
+            key, alt = (
+                self.translation_export_key(doc.id, trans.id, "pdf", pdf_mode=m)
+                for m in (token, "reflow")
+            )
+            targets.append(
+                WarmTarget("translation_pdf", "pdf", key, _alts(key, alt), translation_id=trans.id)
+            )
+        return targets
+
+    def build_warm_target(
+        self, db: Session, doc: Document, target: WarmTarget
+    ) -> Tuple[str, str, Optional[bytes]]:
+        """Build one target exactly as an "auto" download would: (key, media, data).
+        ``data`` is None when it turned out to be cached already."""
+        if target.translation_id:
+            trans = TranslationRepository(db).get(target.translation_id, doc.id)
+            key, _name, media, data = self.get_or_build_translation_export(
+                db, doc, trans, source="auto", fmt=target.fmt, pdf_mode="auto"
+            )
+        else:
+            key, _name, media, data = self.get_or_build_ocr_export(
+                db,
+                doc,
+                content_type=target.content_type,
+                mode="auto",
+                fmt=target.fmt,
+                source="auto",
+                pdf_mode="auto",
+            )
+        return key, media, data
+
+    def put_export_if_absent(self, key: str, data: bytes, *, content_type: str) -> bool:
+        """``put_export`` unless the key appeared while we built (an on-demand download
+        stored it first). Each put replaces the object whole, so a race left over between
+        this check and the put still leaves one complete render, never a mix."""
+        if self.storage.exists(key):
+            return False
+        self.put_export(key, data, content_type=content_type)
+        return True
 
     def _effective_ocr_mode(
         self, db: Session, doc: Document, mode: str, *, fmt: str = "docx"

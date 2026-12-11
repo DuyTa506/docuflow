@@ -19,6 +19,7 @@ from data.db_models import Task, Translation
 from data.id_generator import IdGenerator
 from data.repositories import TaskRepository
 from services.eta import finish_eta, sanitize_eta, sanitize_progress_meta, update_eta
+from utils.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def fail_orphaned_tasks(db: Session) -> int:
 
     Returns the number of rows failed.
     """
-    now = datetime.utcnow()
+    now = utcnow()
     count = 0
 
     temporal_task_types = temporal_owned_task_types()
@@ -173,7 +174,7 @@ class TaskManager:
 
         # PENDING briefly before asyncio picks it up
         if active.status == "PENDING" and active.created_at:
-            age = (datetime.utcnow() - active.created_at).total_seconds()
+            age = (utcnow() - active.created_at).total_seconds()
             if age < 60:
                 return active.id
 
@@ -302,7 +303,7 @@ class TaskManager:
             or (task.eta or {}).get("state") in {"stalled", "terminal", "waiting_upstream"}
         ):
             return False
-        now = now or datetime.utcnow()
+        now = now or utcnow()
         public_eta, private_state = update_eta(db, task, task.progress_meta, now=now)
         old_semantic = {
             key: (task.eta or {}).get(key)
@@ -362,7 +363,7 @@ class TaskManager:
         in-process wrapper to flip PENDING -> RUNNING before work starts, so
         a progress report is itself proof the task is running.
         """
-        now = now or datetime.utcnow()
+        now = now or utcnow()
         task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
         if not task or task.status in {"COMPLETED", "FAILED", "CANCELLED"}:
             return False
@@ -455,7 +456,7 @@ class TaskManager:
 
         if status not in {"COMPLETED", "FAILED", "CANCELLED"}:
             raise ValueError("Terminal task status must be COMPLETED, FAILED, or CANCELLED")
-        now = now or datetime.utcnow()
+        now = now or utcnow()
         task = db.query(Task).filter(Task.id == task_id).with_for_update().first()
         if not task or task.status in {"COMPLETED", "FAILED", "CANCELLED"}:
             return False

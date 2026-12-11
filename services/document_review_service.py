@@ -13,6 +13,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from data.db_models import Document, IntegrationClient, User
+from utils.time_utils import utcnow
 
 PENDING, APPROVED = "PENDING", "APPROVED"
 NOT_SYNCED, SYNCED = "NOT_SYNCED", "SYNCED"
@@ -57,7 +58,7 @@ def set_approved(db: Session, doc: Document, user, *, approved: bool) -> dict:
     if approved:
         if doc.processing_status != "EXTRACTED":
             raise ReviewRefused("Tài liệu chưa OCR xong, chưa duyệt được")
-        doc.review_status, doc.reviewed_by, doc.reviewed_at = APPROVED, user.id, datetime.utcnow()
+        doc.review_status, doc.reviewed_by, doc.reviewed_at = APPROVED, user.id, utcnow()
     else:
         doc.review_status, doc.reviewed_by, doc.reviewed_at = PENDING, None, None
     db.commit()
@@ -101,6 +102,6 @@ def approval_admin_values(db: Session, doc: Document) -> dict:
 def mark_synced(db: Session, doc: Document, library_record_id: Optional[str]) -> dict:
     if library_record_id:
         doc.library_record_id = library_record_id
-    doc.sync_status, doc.synced_at = SYNCED, datetime.utcnow()
+    doc.sync_status, doc.synced_at = SYNCED, utcnow()
     db.commit()
     return status_view(doc)

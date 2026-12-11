@@ -23,7 +23,9 @@ import os
 import re
 import tarfile
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -45,6 +47,11 @@ _ACCESS_MARKER_RE = re.compile(r"^documents/(?P<doc>[^/]+)/last_access$")
 # Per process: doc_id -> time.monotonic() of its last marker touch.
 _ACCESS_NOTE_INTERVAL_S = 3600
 _last_access_note: dict[str, float] = {}
+
+# Restore: parallel PUTs (the MinIO client pools 10 connections), and at most this
+# much tar data read out and not yet in MinIO (one larger object still goes alone).
+_RESTORE_WORKERS = 8
+_RESTORE_MAX_INFLIGHT_BYTES = 256 * 1024 * 1024
 
 # The document this task is archiving right now: its own deletes must not restore it.
 _archiving: ContextVar[Optional[str]] = ContextVar("archiving_document", default=None)
@@ -74,21 +81,69 @@ def _doc_lock(doc_id: str):
 
 
 def _restore(storage, doc_id: str, path: Path) -> int:
+    """Stream the tar into MinIO with parallel PUTs. All or nothing: if any PUT fails,
+    what this call put is deleted again and the archive stays for the next try."""
     present = set(storage.list_keys(f"documents/{doc_id}/"))
-    restored = 0
-    with tarfile.open(path, "r:gz") as tar:
-        for member in tar:
-            if not member.isfile():
-                continue
-            key = f"documents/{doc_id}/{member.name}"
-            if key in present:  # written after archiving — newer than ours
-                continue
-            data = tar.extractfile(member).read()
+    submitted: list[str] = []
+    budget = threading.Condition()
+    inflight = [0]  # bytes read out of the tar, not yet in MinIO
+    failed = threading.Event()
+
+    def put(key: str, data: bytes) -> None:
+        try:
             ctype = mimetypes.guess_type(key)[0] or "application/octet-stream"
             storage.put_bytes(key, data, content_type=ctype)
-            restored += 1
+        except BaseException:
+            failed.set()
+            raise
+        finally:
+            with budget:
+                inflight[0] -= len(data)
+                budget.notify_all()
+
+    try:
+        futures = []
+        with ThreadPoolExecutor(_RESTORE_WORKERS, thread_name_prefix="archive-restore") as pool:
+            with tarfile.open(path, "r|gz") as tar:
+                for member in tar:
+                    if failed.is_set():
+                        break
+                    if not member.isfile():
+                        continue
+                    key = f"documents/{doc_id}/{member.name}"
+                    if key in present:  # written after archiving — newer than ours
+                        continue
+                    with budget:
+                        budget.wait_for(
+                            lambda: not inflight[0]
+                            or inflight[0] + member.size <= _RESTORE_MAX_INFLIGHT_BYTES
+                        )
+                        inflight[0] += member.size
+                    data = tar.extractfile(member).read()
+                    submitted.append(key)
+                    futures.append(pool.submit(put, key, data))
+        for future in futures:
+            future.result()
+    except BaseException:
+        logger.exception("Restore of %s from %s failed; removing what came back", doc_id, path)
+        _remove_partial(storage, doc_id, submitted)
+        raise
     path.unlink()
-    return restored
+    return len(submitted)
+
+
+def _remove_partial(storage, doc_id: str, keys: list[str]) -> None:
+    """Undo a failed restore. Runs under the document lock, so ObjectStorage.delete must
+    not try to restore this document first."""
+    token = _archiving.set(doc_id)
+    try:
+        for key in keys:
+            try:
+                storage.delete(key)
+            except Exception:
+                logger.warning("Could not remove %s after a failed restore", key, exc_info=True)
+    finally:
+        _archiving.reset(token)
 
 
 def restore_document(storage, doc_id: str) -> int:

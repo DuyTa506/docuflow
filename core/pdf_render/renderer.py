@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import re
-import tempfile
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Optional
 
@@ -238,33 +237,6 @@ def _write_fitted_lines(
             x = rect.x0 + max(0.0, (rect.width - width) / 2.0)
         page.insert_text((x, y), line, **kwargs)
         y += lh
-
-
-def _write_visible(
-    page,
-    rect: Rect,
-    text: str,
-    fontfile: Optional[str],
-    *,
-    fontsize: float,
-    bold: bool = False,
-    align: int = 0,
-) -> None:
-    del bold
-    if not (text or "").strip() or rect.width < 2 or rect.height < 2:
-        return
-    import fitz
-
-    from core.pdf_render.fonts import fitz_font
-
-    font = fitz.Font(fontfile=fontfile) if fontfile else fitz_font("en")
-    fitted = FittedText(
-        fontsize=fontsize,
-        lines=text.splitlines() or [text],
-        line_height=fontsize * 1.28,
-        used_height=rect.height,
-    )
-    _write_fitted_lines(page, rect, fitted, fontfile, font, visible=True, align=align)
 
 
 def _save_pdf_bytes(doc) -> bytes:
@@ -1040,15 +1012,3 @@ def render_document_pdf(
         pdf_mode=pdf_mode,
         continuation_pages=continuations,
     )
-
-
-def render_to_tempfile(**kwargs) -> tuple[str, RenderResult]:
-    """Render sequentially to a temp file so callers can stream via put_file."""
-    result = render_document_pdf(**kwargs)
-    fd, path = tempfile.mkstemp(suffix=".pdf")
-    import os
-
-    os.close(fd)
-    with open(path, "wb") as fh:
-        fh.write(result.pdf_bytes)
-    return path, result

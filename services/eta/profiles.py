@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from config.settings import settings
 from data.db_models import TaskEtaObservation, TaskEtaProfile
 from services.eta.smoothing import percentile, winsorize
+from utils.time_utils import utcnow
 
 
 def profile_key(pipeline: str, mode_stage: str, feature_bucket: str) -> str:
@@ -94,7 +95,7 @@ def record_observation(
                     units=units,
                     active_duration_seconds=duration_seconds,
                     success=success,
-                    created_at=now or datetime.utcnow(),
+                    created_at=now or utcnow(),
                 )
             )
             db.flush()
@@ -149,13 +150,13 @@ def refresh_profile(
             rate_p50=p50,
             rate_p90=p90,
             sample_count=len(rates),
-            refreshed_at=now or datetime.utcnow(),
+            refreshed_at=now or utcnow(),
         )
         db.add(profile)
     else:
         profile.rate_p50 = p50
         profile.rate_p90 = p90
         profile.sample_count = len(rates)
-        profile.refreshed_at = now or datetime.utcnow()
+        profile.refreshed_at = now or utcnow()
     db.flush()
     return profile

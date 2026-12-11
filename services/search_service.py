@@ -5,7 +5,10 @@ Full-text search across documents, text content, keywords, and translations.
 Returns the same item shape as GET /api/v2/documents (DocumentListItem).
 """
 
-from typing import List, Optional, Set, Tuple
+import sys
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable, List, Optional, Set, Tuple, Union
 
 from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session, load_only
@@ -21,7 +24,32 @@ from data.db_models import (
 )
 from data.search_vectors import query_pieces
 from services.document_review_service import review_fields
+from utils.content_storage import read_text_field
 from utils.digest_format import document_display_title
+from utils.preview_cache import PreviewCache
+
+# Every content/translation text of the live library, with its lower-case form, is
+# ~70 MB; a sweep over more than the budget would evict each entry before reuse.
+SNIPPET_CACHE_MAX_BYTES = 128 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class SnippetSource:
+    """A searched text and its lower-case form: a snippet is then one find() away."""
+
+    text: str
+    lower: str
+    nbytes: int
+
+    @classmethod
+    def from_text(cls, text: str) -> "SnippetSource":
+        lower = text.lower()
+        return cls(text=text, lower=lower, nbytes=sys.getsizeof(text) + sys.getsizeof(lower))
+
+
+# Sibling of the preview cache, not a share of it: a translation preview may hold
+# layout elements rather than the text, and search must not evict page previews.
+snippet_cache = PreviewCache(SNIPPET_CACHE_MAX_BYTES)
 
 
 class SearchService:
@@ -61,7 +89,9 @@ class SearchService:
             search_in = ["title", "content", "keywords", "translations"]
 
         pattern = f"%{query}%"
-        matches: List[Tuple[str, str, str]] = []  # (doc_id, snippet, match_field)
+        # (doc_id, snippet, match_field); a text snippet is built only if its row is on the page,
+        # from the document's updated_at (part of the text's version, see _row_version)
+        matches: List[Tuple[str, Union[str, Callable[[object], str]], str]] = []
         seen_ids: Set[str] = set()
         if scope is None and not is_admin and user_id:
             scope = Document.user_id == user_id
@@ -92,8 +122,8 @@ class SearchService:
                 .options(
                     load_only(
                         DigitizedText.document_id,
-                        DigitizedText.normalized_content,
                         DigitizedText.normalized_content_key,
+                        DigitizedText.updated_at,
                     )
                 )
                 .join(Document, DigitizedText.document_id == Document.id)
@@ -112,13 +142,15 @@ class SearchService:
             for dt in dt_q.limit(limit + offset + 50).all():
                 if dt.document_id in seen_ids:
                     continue
-                from utils.content_storage import read_text_field
-
-                text = read_text_field(
-                    inline=dt.normalized_content,
-                    key=dt.normalized_content_key,
+                snippet = self._cached_snippet(
+                    ("normalized", dt.id),
+                    dt,
+                    dt.normalized_content_key,
+                    lambda dt=dt: read_text_field(
+                        inline=dt.normalized_content, key=dt.normalized_content_key
+                    ),
+                    query,
                 )
-                snippet = self._extract_snippet(text, query)
                 matches.append((dt.document_id, snippet, "content"))
                 seen_ids.add(dt.document_id)
 
@@ -151,8 +183,8 @@ class SearchService:
                 .options(
                     load_only(
                         Translation.document_id,
-                        Translation.translated_content,
                         Translation.translated_content_key,
+                        Translation.updated_at,
                     )
                 )
                 .join(Document, Translation.document_id == Document.id)
@@ -173,10 +205,15 @@ class SearchService:
             for t in trans_q.limit(limit + offset + 50).all():
                 if t.document_id in seen_ids:
                     continue
-                from utils.content_storage import read_text_field
-
-                text = read_text_field(inline=t.translated_content, key=t.translated_content_key)
-                snippet = self._extract_snippet(text, query)
+                snippet = self._cached_snippet(
+                    ("translation", t.id),
+                    t,
+                    t.translated_content_key,
+                    lambda t=t: read_text_field(
+                        inline=t.translated_content, key=t.translated_content_key
+                    ),
+                    query,
+                )
                 matches.append((t.document_id, snippet, "translations"))
                 seen_ids.add(t.document_id)
 
@@ -191,9 +228,45 @@ class SearchService:
 
         total = len(matches)
         page_matches = matches[offset : offset + limit]
+        lazy_ids = [doc_id for doc_id, snippet, _ in page_matches if not isinstance(snippet, str)]
+        if lazy_ids:
+            # Not joined into the match queries: an extra column there changes their plan,
+            # and with it the (unordered) order of the hits.
+            doc_updated = dict(
+                db.query(Document.id, Document.updated_at).filter(Document.id.in_(lazy_ids)).all()
+            )
+            page_matches = [
+                (doc_id, s if isinstance(s, str) else s(doc_updated.get(doc_id)), field)
+                for doc_id, s, field in page_matches
+            ]
         items = self._build_list_items(db, page_matches)
 
         return {"items": items, "total": total, "query": query}
+
+    @staticmethod
+    def _row_version(row, key: Optional[str], doc_updated_at) -> Optional[tuple]:
+        """The row's text version, as the text preview stamps it: an offloaded text is
+        rewritten under the same key on re-OCR, leaving the row untouched, while the
+        document's updated_at still moves. None (no stamp) means read, don't cache."""
+        if not isinstance(row.updated_at, datetime):
+            return None
+        return (row.updated_at, key, doc_updated_at)
+
+    @staticmethod
+    def _cached_snippet(
+        ident, row, key: Optional[str], read: Callable[[], str], query: str
+    ) -> Callable[[object], str]:
+        """A snippet builder taking the document's updated_at; the text is read (DB column
+        or MinIO) once per row version."""
+
+        def build(doc_updated_at) -> str:
+            version = SearchService._row_version(row, key, doc_updated_at)
+            source = snippet_cache.get_or_load(
+                ident, version, lambda: SnippetSource.from_text(read())
+            )
+            return SearchService._extract_snippet(source.text, query, lower_text=source.lower)
+
+        return build
 
     @staticmethod
     def _word_match(id_column, chunk_source_column, text_column, query: str, is_postgres: bool):
@@ -273,9 +346,14 @@ class SearchService:
         return items
 
     @staticmethod
-    def _extract_snippet(text: str, query: str, context: int = 100) -> str:
-        """Extract a short snippet around the first occurrence of *query*."""
-        lower_text = text.lower()
+    def _extract_snippet(
+        text: str, query: str, context: int = 100, lower_text: Optional[str] = None
+    ) -> str:
+        """Extract a short snippet around the first occurrence of *query*.
+
+        *lower_text* is ``text.lower()`` when the caller already has it."""
+        if lower_text is None:
+            lower_text = text.lower()
         idx = lower_text.find(query.lower())
         if idx == -1:
             return text[:200] + ("..." if len(text) > 200 else "")

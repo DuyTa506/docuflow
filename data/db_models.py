@@ -6,7 +6,6 @@ users, translations, summaries, keywords, research directions, tasks, etc.
 """
 
 import uuid
-from datetime import datetime
 
 from sqlalchemy import (
     JSON,
@@ -25,6 +24,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
+
+from utils.time_utils import utcnow
 
 Base = declarative_base()
 
@@ -87,8 +88,8 @@ class User(Base):
     status = Column(
         String, nullable=False, default="PENDING_APPROVAL"
     )  # ACTIVE, PENDING_APPROVAL, DEACTIVATED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     # Relationships
     documents = relationship("Document", back_populates="user", cascade="all, delete-orphan")
@@ -149,8 +150,8 @@ class Document(Base):
     library_record_id = Column(String, nullable=True, index=True)
     sync_status = Column(String, nullable=False, default="NOT_SYNCED")  # NOT_SYNCED | SYNCED
     synced_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     # Relationships
     user = relationship("User", back_populates="documents")
@@ -208,12 +209,15 @@ class Page(Base):
     document_id = Column(String, ForeignKey("documents.id"), nullable=False)
     page_number = Column(Integer, nullable=False)
     page_type = Column(String, nullable=True)  # text | scanned | ocr_failed
+    # ok | blank | empty_text | recovered | degenerate | text_layer; NULL = unknown
+    # (services/extractors/ocr_extractor.py classify_page_quality)
+    ocr_quality = Column(String, nullable=True)
     markdown_content = Column(Text, nullable=False)
     image_base64 = Column(Text)  # legacy; new writes use image_key + MinIO
     image_key = Column(String, nullable=True)
     image_width = Column(Integer)
     image_height = Column(Integer)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     # Relationships
     document = relationship("Document", back_populates="pages")
@@ -307,8 +311,8 @@ class DigitizedText(Base):
     ocr_content_key = Column(String, nullable=True)
     normalized_content_key = Column(String, nullable=True)
     text_overridden = Column(Boolean, nullable=False, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="digitized_texts")
 
@@ -343,8 +347,8 @@ class Translation(Base):
     degraded_units = Column(JSON, nullable=True)
     status = Column(String, nullable=False, default="PENDING")
     # Unified job statuses: PENDING, IN_PROGRESS, COMPLETED, FAILED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="translations")
 
@@ -408,8 +412,8 @@ class Summary(Base):
     content = Column(Text, nullable=True)
     status = Column(String, nullable=False, default="PENDING")
     # Unified job statuses: PENDING, IN_PROGRESS, COMPLETED, FAILED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="summaries")
 
@@ -432,8 +436,8 @@ class MainContent(Base):
     # {"chapters": [{"number", "title_vi", "title_original", "content"}, ...]}
     status = Column(String, nullable=False, default="PENDING")
     # Unified job statuses: PENDING, IN_PROGRESS, COMPLETED, FAILED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="main_contents")
 
@@ -451,7 +455,7 @@ class Keyword(Base):
 
     id = Column(String, primary_key=True, default=generate_uuid)
     keyword_name = Column(String, unique=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     document_keywords = relationship(
         "DocumentKeyword", back_populates="keyword", cascade="all, delete-orphan"
@@ -494,8 +498,8 @@ class KeywordExtraction(Base):
     max_keywords = Column(Integer, nullable=False, default=20)
     total_keywords = Column(Integer, nullable=True)  # populated on COMPLETED
     error = Column(Text, nullable=True)  # populated on FAILED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="keyword_extractions")
 
@@ -514,7 +518,7 @@ class ResearchDirection(Base):
     id = Column(String, primary_key=True, default=generate_uuid)
     direction_name = Column(String, unique=True, nullable=False)
     is_predefined = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     document_research_directions = relationship(
         "DocumentResearchDirection",
@@ -560,8 +564,8 @@ class ResearchExtraction(Base):
     # Unified job statuses: PENDING, IN_PROGRESS, COMPLETED, FAILED
     total_directions = Column(Integer, nullable=True)  # populated on COMPLETED
     error = Column(Text, nullable=True)  # populated on FAILED
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="research_extractions")
 
@@ -582,7 +586,7 @@ class TreeIndex(Base):
     tree_data = Column(JSON, nullable=True)
     tree_data_key = Column(String, nullable=True)
     config = Column(JSON)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     document = relationship("Document", back_populates="tree_indices")
     tree_nodes = relationship("TreeNode", back_populates="tree_index", cascade="all, delete-orphan")
@@ -661,8 +665,8 @@ class Task(Base):
     eta = Column(JSON, nullable=True)
     # Private live-rate/segment state. Never serialize this field publicly.
     eta_estimator_state = Column(JSON, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     document = relationship("Document", back_populates="tasks")
 
@@ -694,7 +698,7 @@ class TaskEtaObservation(Base):
     units = Column(Float, nullable=False)
     active_duration_seconds = Column(Float, nullable=False)
     success = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class TaskEtaProfile(Base):
@@ -723,7 +727,7 @@ class TaskEtaProfile(Base):
     rate_p50 = Column(Float, nullable=False)
     rate_p90 = Column(Float, nullable=False)
     sample_count = Column(Integer, nullable=False, default=0)
-    refreshed_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    refreshed_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 # ─── Library-system integration ─────────────────────────────────────
@@ -748,7 +752,7 @@ class IntegrationClient(Base):
     callback_url = Column(String, nullable=True)
     service_user_id = Column(String, ForeignKey("users.id"), nullable=False)
     status = Column(String, nullable=False, default="ACTIVE")  # ACTIVE, REVOKED
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
     last_used_at = Column(DateTime, nullable=True)
 
     jobs = relationship("IntegrationJob", back_populates="client")
@@ -774,8 +778,8 @@ class IntegrationJob(Base):
     # Statuses: QUEUED, PROCESSING, COMPLETED, PARTIAL, FAILED
     error = Column(Text, nullable=True)
     delivery = Column(JSON, nullable=True)  # {"mssql": {...}, "callback": {...}}
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     completed_at = Column(DateTime, nullable=True)
 
     client = relationship("IntegrationClient", back_populates="jobs")

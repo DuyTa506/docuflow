@@ -7,11 +7,13 @@ Translates document structure while preserving hierarchy and organization.
 import asyncio
 import logging
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional
 
 from config.settings import lang_name, normalize_lang_code
 from utils.glossary import glossary_clause, sentence_case_term, settle_terms
-from utils.terminology import find_terms, looks_vietnamese, renders
+from utils.terminology import find_terms, looks_vietnamese, renders, strip_math
+from utils.toc_text import looks_like_toc_text
 
 from .base import BaseEnricher
 
@@ -95,6 +97,35 @@ LABELS:
 
 TRANSLATED LABELS:"""
 
+# Second chance for a unit whose answer was unusable: stricter and cooler.
+_STRICT_PROMPT = """ROLE: {system}
+
+TASK: Translate the SOURCE TEXT below from {src} into {tgt}. A previous answer
+was rejected because {why}.
+
+CONSTRAINTS:
+- Write {tgt} only: no sentence, heading, caption or phrase may stay in {src}.
+- Copy numbers, units, dates, person names, formulas, variable names, code and
+  citation markers verbatim.
+- Keep markdown markers and line breaks where the source has them.
+- Translate each sentence exactly once; never repeat a phrase.
+{shape}{glossary}
+OUTPUT FORMAT: The {tgt} translation only — no preamble, notes, quotes, or the
+source text.
+
+SOURCE TEXT:
+{text}
+
+{tgt} TRANSLATION:"""
+
+_STRICT_WHY = {
+    "wrong_language": "it was not in {tgt}",
+    "untranslated": "it was not in {tgt}",
+    "degenerate": "it repeated the same words over and over",
+    "empty": "it was empty",
+    "length_ratio": "its length did not match the source (text dropped or invented)",
+}
+
 
 _ECHOED_LABEL_RE = re.compile(
     r"^\s*(?:translated (?:title|text|labels?|cells?)|corrected translation)\s*:\s*", re.I
@@ -103,6 +134,71 @@ _ECHOED_LABEL_RE = re.compile(
 
 def _has_letters(text: str) -> bool:
     return any(ch.isalpha() for ch in text)
+
+
+# Accents Vietnamese shares with French: Vietnamese when no French word comes with them.
+_SHARED_ACCENT_RE = re.compile("[àáâãèéêìíòóôõùúý]", re.I)
+_FRENCH_WORD_RE = re.compile(
+    r"\b(?:le|la|les|des|du|de|et|est|sont|pour|par|avec|une|un|dans|sur|au|aux)\b", re.I
+)
+_URL_EMAIL_RE = re.compile(r"https?://\S+|www\.\S+|\S+@\S+\.\w+")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_CITATION_RE = re.compile(r"\[[\d,\s–-]+\]")
+_PROSE_WORD_RE = re.compile(r"[^\W\d_]{3,}")
+# Bibliography entries keep their source wording on purpose.
+_REFERENCE_RE = re.compile(
+    r"^\s*\[\d+(?:\.\d+)*\]|^\s*\d{1,3}\.\s+[^\W\d_][\w'-]*,\s*[^\W\d_]\."
+    r"|\bet al\b|\bdoi\b|\bpp?\.\s*\d|\bvol\.|\bIn:\s|\bProc\.|\(\d{4}\)|,\s*\d{4}\s*[.,;]"
+    r"|\b(?:19|20)\d{2}\s*[,;]\s*\d+\s*[,;]|\bISBN\b|\bISSN\b",
+    re.I,
+)
+_INITIAL_RE = re.compile(r"\b[A-ZА-ЯЁ]\.")
+_NAME_LIST_SEP_RE = re.compile(r"[,;•\n]")
+_NAME_CONNECTORS = frozenset({"and", "und", "the", "for", "von", "van", "der", "del", "des"})
+_TOC_LINE_RE = re.compile(r"(?:\.{3,}|…+)\s*\d{1,4}\s*$")
+_PROSE_MIN_WORDS = 4
+
+
+def _reads_vietnamese(text: str) -> bool:
+    if looks_vietnamese(text):
+        return True
+    return bool(_SHARED_ACCENT_RE.search(text)) and not _FRENCH_WORD_RE.search(text)
+
+
+def _latin_or_cyrillic(ch: str) -> bool:
+    return ch.isascii() or "À" <= ch <= "ɏ" or "Ѐ" <= ch <= "ӿ"
+
+
+def left_in_source_language(text: str) -> bool:
+    """True when ``text`` is prose in a Latin or Cyrillic source language with no
+    Vietnamese in it. Formulas, references, author lines, URLs/e-mails, TOC lines
+    and short codes are not prose and never count."""
+    raw = unicodedata.normalize("NFC", text or "")
+    if _REFERENCE_RE.search(raw):
+        return False
+    plain = _CITATION_RE.sub(" ", _URL_EMAIL_RE.sub(" ", strip_math(_MD_IMAGE_RE.sub(" ", raw))))
+    if "=" in plain or _reads_vietnamese(plain):
+        return False
+    words = _PROSE_WORD_RE.findall(plain)
+    if len(words) < _PROSE_MIN_WORDS:
+        return False
+    letters = [ch for ch in plain if ch.isalpha()]
+    if len(letters) < 0.6 * sum(not ch.isspace() for ch in plain):
+        return False
+    if sum(_latin_or_cyrillic(ch) for ch in letters) < 0.9 * len(letters):
+        return False
+    lines = [ln for ln in plain.splitlines() if ln.strip()]
+    if looks_like_toc_text(plain) or 2 * sum(bool(_TOC_LINE_RE.search(ln)) for ln in lines) > len(
+        lines
+    ):
+        return False
+    # "A. Charoy, CERN, Geneva" / "Paul Scherrer Institute, Villigen": author and
+    # affiliation lines are proper nouns, kept as written.
+    lower = [w for w in words if not w[0].isupper() and w.lower() not in _NAME_CONNECTORS]
+    listed = (
+        _INITIAL_RE.search(plain) or _NAME_LIST_SEP_RE.search(plain) or _URL_EMAIL_RE.search(raw)
+    )
+    return not (listed and len(lower) <= 0.25 * len(words))
 
 
 class StructuredTranslator(BaseEnricher):
@@ -125,6 +221,11 @@ class StructuredTranslator(BaseEnricher):
     # A degraded run keeps its count in full but only this many example units.
     _DEGRADED_SAMPLE_LIMIT = 20
     _DEGRADED_SAMPLE_CHARS = 200
+
+    # An unusable answer gets this many more tries with _STRICT_PROMPT before the
+    # unit falls back to its source text.
+    _STRICT_RETRIES = 2
+    _STRICT_TEMPERATURE = 0.2
 
     def __init__(
         self,
@@ -221,6 +322,66 @@ class StructuredTranslator(BaseEnricher):
             cache.put(kind, text, result)
         return result
 
+    def _validate(self, source: str, out: str, finish_reason):
+        """validate_translation, plus (into Vietnamese) prose answered in the source
+        language — too short for language-id, so the generic check lets it pass."""
+        from .validation import ValidationResult, validate_translation
+
+        result = validate_translation(source, out, self.target_lang, finish_reason)
+        if (
+            result.ok
+            and self.target_lang == "vi"
+            and left_in_source_language(out)
+            and left_in_source_language(source)
+        ):
+            return ValidationResult(False, "untranslated")
+        return result
+
+    async def _translate_validated(self, prompt: str, source: str, kind: str):
+        """One try with ``prompt``; an unusable answer (not truncated) gets up to
+        _STRICT_RETRIES more tries of this unit alone with _STRICT_PROMPT at a
+        lower temperature. Returns ``(output, reason)`` like process_validated."""
+        budget = self._output_budget(source)
+
+        def validator(out, finish):
+            return self._validate(source, out, finish)
+
+        output, reason = await self.process_validated(
+            prompt, validator=validator, max_retries=1, max_tokens=budget
+        )
+        if reason is None or reason == "truncated":
+            return output, reason
+        strict, strict_reason = await self.process_validated(
+            self._strict_prompt(source, kind, reason),
+            validator=validator,
+            max_retries=self._STRICT_RETRIES,
+            max_tokens=budget,
+            temperature=self._STRICT_TEMPERATURE,
+        )
+        if strict_reason is None:
+            # The prompt ends "Vietnamese TRANSLATION:"; drop it if echoed back.
+            tgt = re.escape(lang_name(self.target_lang))
+            return re.sub(rf"^\s*{tgt} translation\s*:\s*", "", strict, flags=re.I), None
+        return strict or output, strict_reason
+
+    def _strict_prompt(self, source: str, kind: str, reason: str) -> str:
+        tgt = lang_name(self.target_lang)
+        why = _STRICT_WHY.get(reason, "it could not be used").format(tgt=tgt)
+        shape = (
+            "- It is a title or caption: keep it about as short as the source.\n"
+            if kind == "title"
+            else ""
+        )
+        return _STRICT_PROMPT.format(
+            system=self._system_instruction,
+            src=lang_name(self.source_lang),
+            tgt=tgt,
+            why=why,
+            shape=shape,
+            glossary=glossary_clause(self.glossary, source),
+            text=source,
+        )
+
     async def translate_text(self, text: str, _split_depth: int = 0) -> str:
         out = settle_terms(await self._translate_text_any(text, _split_depth), self.glossary)
         return await self._enforce_terms("text", text, out)
@@ -249,8 +410,6 @@ class StructuredTranslator(BaseEnricher):
         # lines). Even when under the token chunk budget, a single LLM call
         # truncates or leaves the source language — translate line batches.
         if _split_depth == 0:
-            from utils.toc_text import looks_like_toc_text
-
             if looks_like_toc_text(text):
                 return await self._translate_toc_lines(text)
 
@@ -291,17 +450,7 @@ SOURCE TEXT:
 
 TRANSLATED TEXT:"""
 
-        from .validation import validate_translation
-
-        output, reason = await self.process_validated(
-            prompt,
-            validator=lambda out, finish: validate_translation(text, out, self.target_lang, finish),
-            corrective=(
-                f"IMPORTANT: Your previous output was incomplete or not in {tgt}. "
-                f"Output the COMPLETE translation in {tgt} only."
-            ),
-            max_tokens=self._output_budget(text),
-        )
+        output, reason = await self._translate_validated(prompt, text, "text")
         if reason is None:
             return output.strip()
 
@@ -565,15 +714,7 @@ Title: {title}
 
 Translated title:"""
 
-        from .validation import validate_translation
-
-        output, reason = await self.process_validated(
-            prompt,
-            validator=lambda out, finish: validate_translation(
-                title, out, self.target_lang, finish
-            ),
-            max_tokens=self._output_budget(title),
-        )
+        output, reason = await self._translate_validated(prompt, title, "title")
         if reason is not None:
             self._note_degraded(reason, title)
             return (output or title).strip()

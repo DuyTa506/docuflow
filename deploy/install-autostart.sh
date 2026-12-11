@@ -115,6 +115,17 @@ if [[ -f "$ROOT/deploy/docuflow-cache-archive.timer" ]]; then
   sudo systemctl enable docuflow-cache-archive.timer
   ok "systemd: docuflow-cache-archive.timer enabled (03:30 daily)"
 fi
+install_systemd_unit docuflow-warm-exports
+if [[ -f "$ROOT/deploy/docuflow-warm-exports.timer" ]]; then
+  tmp="$(mktemp)"
+  sed -e "s|@@DOCUFLOW_ROOT@@|$ROOT|g" \
+      -e "s|@@SERVICE_USER@@|$SERVICE_USER|g" \
+      "$ROOT/deploy/docuflow-warm-exports.timer" > "$tmp"
+  sudo cp "$tmp" /etc/systemd/system/docuflow-warm-exports.timer
+  rm -f "$tmp"
+  sudo systemctl enable docuflow-warm-exports.timer
+  ok "systemd: docuflow-warm-exports.timer enabled (04:00 daily)"
+fi
 
 sudo systemctl daemon-reload
 

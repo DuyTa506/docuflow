@@ -84,8 +84,11 @@ async def test_a_repair_that_rewrites_the_unit_or_fixes_nothing_is_rejected():
 
 @pytest.mark.asyncio
 async def test_an_untranslated_unit_is_not_repaired():
-    t, llm = _translator("The duty cycle of the circuit is 0.5.")
+    english = "The duty cycle of the circuit is 0.5."
+    t, llm = _translator(english, english, english)  # first try + two stricter retries
 
-    await t.translate_text("The duty cycle of the circuit is 0.5.")
+    await t.translate_text(english)
 
-    assert llm.chat_completion_with_finish_reason.call_count == 1
+    prompts = [c.args[0] for c in llm.chat_completion_with_finish_reason.call_args_list]
+    assert len(prompts) == 3
+    assert not any("Correct the terminology" in p for p in prompts)

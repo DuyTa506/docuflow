@@ -286,3 +286,189 @@ class TestSearchSqliteFallback:
 
         snippets = {i["id"]: i["snippet"] for i in hit["items"]}
         assert snippets["DOC_901"] == "Bộ nghịch lưu inverter một pha"
+
+
+def _reference_snippet(text: str, query: str, context: int = 100) -> str:
+    """The snippet as search built it before caching: lower() over the whole text."""
+    lower_text = text.lower()
+    idx = lower_text.find(query.lower())
+    if idx == -1:
+        return text[:200] + ("..." if len(text) > 200 else "")
+    start = max(0, idx - context)
+    end = min(len(text), idx + len(query) + context)
+    snippet = text[start:end]
+    if start > 0:
+        snippet = "..." + snippet
+    if end < len(text):
+        snippet = snippet + "..."
+    return snippet
+
+
+def _selects(statement: str, column: str) -> bool:
+    """True when `column` is in the statement's select list (not only its WHERE).
+
+    Matches on the select list rather than on SQLAlchemy's label syntax, which
+    differs between 2.0 and 2.1."""
+    m = re.match(r"\s*SELECT\s+(.*?)\s+FROM\s", statement, re.S | re.I)
+    return bool(m) and re.search(re.escape(column) + r"(?![\w])", m.group(1)) is not None
+
+
+class TestSnippetCache:
+    """Snippets cut from a text read once per row version, not once per search."""
+
+    @pytest.fixture(autouse=True)
+    def _clear(self):
+        from services.search_service import snippet_cache
+
+        snippet_cache.clear()
+        yield
+        snippet_cache.clear()
+
+    def _seed(self, session, texts):
+        """One document per text; even rows offloaded (content in MinIO), odd rows inline."""
+        from data.db_models import DigitizedText, Document, Translation, User
+
+        session.add(User(id="USR_951", username="u951", email="u951@x", password_hash="x"))
+        blobs = {}
+        for i, text in enumerate(texts):
+            doc_id = f"DOC_95{i}"
+            session.add(Document(id=doc_id, user_id="USR_951", title=f"t{doc_id}", format="pdf"))
+            key = f"documents/{doc_id}/normalized.md" if i % 2 == 0 else None
+            if key:
+                blobs[key] = text
+            session.add(
+                DigitizedText(
+                    id=f"DT_95{i}",
+                    document_id=doc_id,
+                    normalized_content=None if key else text,
+                    normalized_content_key=key,
+                )
+            )
+            tkey = f"documents/{doc_id}/translations/TR_95{i}.md" if i % 2 == 0 else None
+            if tkey:
+                blobs[tkey] = text.upper()
+            session.add(
+                Translation(
+                    id=f"TR_95{i}",
+                    document_id=doc_id,
+                    target_language="vi",
+                    translated_content=None if tkey else text.upper(),
+                    translated_content_key=tkey,
+                )
+            )
+        session.flush()
+        storage = MagicMock()
+        storage.exists.return_value = True
+        storage.get_bytes.side_effect = lambda key: blobs[key].encode()
+        return storage
+
+    def _search(self, session, storage, query, search_in, **kw):
+        from sqlalchemy import true
+
+        from data.db_models import Document
+
+        # Every row "matches"; the scope keeps out rows other tests left in the shared DB.
+        with (
+            patch.object(SearchService, "_word_match", return_value=true()),
+            patch("utils.content_storage.get_object_storage", return_value=storage),
+        ):
+            return SearchService().search(
+                session,
+                query,
+                search_in=search_in,
+                scope=Document.user_id == "USR_951",
+                **kw,
+            )
+
+    def test_full_text_read_once_per_row_version(self, test_db_session):
+        from sqlalchemy import event
+
+        from data.db_models import DigitizedText
+
+        storage = self._seed(test_db_session, ["alpha điện beta", "gamma điện delta"])
+        statements = []
+        engine = test_db_session.get_bind()
+
+        def _record(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _record)
+        try:
+            for query in ("điện", "alpha", "ĐIỆN"):
+                self._search(test_db_session, storage, query, ["content"])
+                self._search(test_db_session, storage, query, ["translations"])
+        finally:
+            event.remove(engine, "before_cursor_execute", _record)
+
+        # Three searches per field: one MinIO read per offloaded row (DT_950, TR_950) and
+        # one load of the inline text column per row (it is NULL for the offloaded one).
+        assert sorted(c.args[0] for c in storage.get_bytes.call_args_list) == [
+            "documents/DOC_950/normalized.md",
+            "documents/DOC_950/translations/TR_950.md",
+        ]
+        assert sum(_selects(s, "digitized_texts.normalized_content") for s in statements) == 2
+        assert sum(_selects(s, "translations.translated_content") for s in statements) == 2
+
+        # A new row version is read again, once.
+        test_db_session.get(DigitizedText, "DT_950").normalized_content_key = "documents/x.md"
+        test_db_session.flush()
+        storage.get_bytes.side_effect = lambda key: b"rewritten \xc4\x91i\xe1\xbb\x87n text"
+        for _ in range(2):
+            hit = self._search(test_db_session, storage, "điện", ["content"])
+        assert storage.get_bytes.call_count == 3
+        assert {i["id"]: i["snippet"] for i in hit["items"]}["DOC_950"] == "rewritten điện text"
+
+    def test_snippets_are_built_only_for_the_returned_page(self, test_db_session):
+        storage = self._seed(test_db_session, ["a điện", "b điện", "c điện", "d điện"])
+        hit = self._search(test_db_session, storage, "điện", ["content"], limit=1, offset=2)
+        assert hit["total"] == 4
+        assert len(hit["items"]) == 1
+        assert storage.get_bytes.call_count == 1
+
+    def test_snippet_output_is_identical_to_the_full_text_scan(self, test_db_session):
+        long = "Mở đầu. " * 40
+        texts = [
+            long + "Hệ thống ĐIỆN mặt trời" + long,  # centred, both ellipses
+            "điện ở đầu " + long,  # match at the start
+            long + "cuối là điện",  # match at the end
+            "İİİ" * 30 + " Hệ thống điện " + "x" * 300,  # lower() lengthens İ: same quirk
+            long + "tần số của bộ biến",  # pieces matched out of order: no substring
+            "ngắn",  # short text, no match
+        ]
+        storage = self._seed(test_db_session, texts)
+        for query in ("điện", "ĐIỆN", "biến tần", "İİ"):
+            for field, source in (("content", texts), ("translations", [t.upper() for t in texts])):
+                for _ in range(2):  # cold, then cached
+                    hit = self._search(test_db_session, storage, query, [field])
+                    got = {i["id"]: i["snippet"] for i in hit["items"]}
+                    want = {
+                        f"DOC_95{i}": _reference_snippet(t, query) for i, t in enumerate(source)
+                    }
+                    assert got == want, (field, query)
+
+    def test_match_queries_select_only_their_own_row(self, test_db_session):
+        """The document's updated_at (part of the text version) comes from a separate
+        query: selecting it in the match query changes the Postgres plan, and the
+        unordered hits then come back in a different order."""
+        from sqlalchemy import event
+
+        storage = self._seed(test_db_session, ["a điện"])
+        statements = []
+        engine = test_db_session.get_bind()
+
+        def _record(conn, cursor, statement, params, context, executemany):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _record)
+        try:
+            self._search(test_db_session, storage, "điện", ["content", "translations"])
+        finally:
+            event.remove(engine, "before_cursor_execute", _record)
+
+        content_sql = next(s for s in statements if "FROM digitized_texts" in s)
+        trans_sql = next(s for s in statements if "FROM translations" in s)
+        for sql in (content_sql, trans_sql):
+            select_list = re.split(r"\sFROM\s", sql)[0]
+            assert "documents." not in select_list
+            assert "normalized_content AS" not in select_list
+            assert "translated_content AS" not in select_list

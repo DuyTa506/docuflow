@@ -1,8 +1,9 @@
 """Digest tree freshness checks."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
+from utils.time_utils import utcnow
 from utils.tree_quality import TREE_SCHEMA_VERSION
 
 
@@ -10,7 +11,7 @@ def test_tree_index_fresh_rejects_old_schema():
     from workflows.activities import digest_activities
 
     row = MagicMock()
-    row.created_at = datetime.utcnow()
+    row.created_at = utcnow()
     row.config = {"tree_schema_version": 0, "tree_quality": {"ok": True}}
 
     with patch.object(digest_activities, "get_db_manager") as mock_db:
@@ -24,7 +25,7 @@ def test_tree_index_fresh_rejects_failed_quality():
     from workflows.activities import digest_activities
 
     row = MagicMock()
-    row.created_at = datetime.utcnow()
+    row.created_at = utcnow()
     row.config = {"tree_schema_version": TREE_SCHEMA_VERSION, "tree_quality": {"ok": False}}
 
     with patch.object(digest_activities, "get_db_manager") as mock_db:
