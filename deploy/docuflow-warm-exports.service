@@ -1,0 +1,18 @@
+[Unit]
+Description=DocuFlow: build exports a renderer-version bump left cold (scripts/warm_exports.py)
+After=docuflow-infra.service docuflow-cache-archive.service
+
+[Service]
+Type=oneshot
+User=@@SERVICE_USER@@
+Group=@@SERVICE_USER@@
+WorkingDirectory=@@DOCUFLOW_ROOT@@
+Environment=HOME=@@SERVICE_HOME@@
+# conda bin carries pandoc (math → OMML), as for docuflow-backend: same output as a download.
+Environment=PATH=@@CONDA_BASE@@/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EnvironmentFile=-@@DOCUFLOW_ROOT@@/.env
+# Only idle CPU and disk time: downloads, OCR and translation always come first.
+Nice=19
+CPUSchedulingPolicy=idle
+IOSchedulingClass=idle
+ExecStart=@@DOCUFLOW_ROOT@@/.venv/bin/python @@DOCUFLOW_ROOT@@/scripts/warm_exports.py --apply

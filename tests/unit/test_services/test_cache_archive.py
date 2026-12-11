@@ -7,6 +7,8 @@ read by search and the digest) stay. A miss on an archived document's key restor
 the whole document before the read goes on, so no reader has to know.
 """
 
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -239,6 +241,104 @@ class TestObjectStorageHidesTheArchive:
 
         assert not list(archive_dir.glob("DOC_1*"))
         assert archived.list_keys("documents/DOC_1/") == []
+
+
+BOOK = {f"documents/DOC_1/pages/{i:04d}.jpg": bytes([i % 256]) * (100 + i) for i in range(60)}
+
+
+class _SlowStorage(FakeStorage):
+    """PUTs take a moment and record how many overlap; the Nth one can fail."""
+
+    def __init__(self, objects=None, *, fail_on=None):
+        super().__init__(objects)
+        self.fail_on, self.puts, self.running, self.max_running = fail_on, 0, 0, 0
+        self._lock = threading.Lock()
+
+    def put_bytes(self, key, data, *, content_type="application/octet-stream"):
+        with self._lock:
+            self.puts += 1
+            n = self.puts
+            self.running += 1
+            self.max_running = max(self.max_running, self.running)
+        try:
+            time.sleep(0.01)
+            if n == self.fail_on:
+                raise OSError("MinIO went away")
+            return super().put_bytes(key, data, content_type=content_type)
+        finally:
+            with self._lock:
+                self.running -= 1
+
+
+class TestFastRestore:
+    """A book is 0.25-1.4 GB and thousands of objects on a slow HDD, restored inside
+    the first request that misses: PUTs run in parallel, and a restore that fails
+    half-way leaves nothing behind, so a half-restored book is never served."""
+
+    def test_every_object_comes_back_with_puts_in_parallel(self, archive_dir):
+        archive_document(FakeStorage(BOOK), "DOC_1")
+        storage = _SlowStorage()
+
+        assert restore_document(storage, "DOC_1") == len(BOOK)
+
+        assert storage.objects == BOOK
+        assert 1 < storage.max_running <= cache_archive._RESTORE_WORKERS
+        assert not (archive_dir / "DOC_1.tar.gz").exists()
+
+    def test_a_failed_put_leaves_no_partial_document_and_keeps_the_archive(self, archive_dir):
+        archive_document(FakeStorage(BOOK), "DOC_1")
+        storage = _SlowStorage({"documents/DOC_1/content/normalized.md": b"text"}, fail_on=25)
+
+        with pytest.raises(OSError):
+            restore_document(storage, "DOC_1")
+
+        assert storage.objects == {"documents/DOC_1/content/normalized.md": b"text"}
+        assert (archive_dir / "DOC_1.tar.gz").exists()
+        storage.fail_on = None
+        assert restore_document(storage, "DOC_1") == len(BOOK)
+        assert storage.objects == {**BOOK, "documents/DOC_1/content/normalized.md": b"text"}
+
+    def test_rollback_through_object_storage_does_not_restore_itself(self, archive_dir):
+        """ObjectStorage.delete restores an archived document first; the rollback runs
+        under the document lock, so that must not kick in (it would wait on itself)."""
+        from services.object_storage import ObjectStorage
+
+        archive_document(FakeStorage(BOOK), "DOC_1")
+        client = _Client({})
+        storage = ObjectStorage.__new__(ObjectStorage)
+        storage._client, storage.bucket = client, "b"
+        put, calls = client.put_object, []
+
+        def flaky_put(bucket, key, stream, length, content_type=None):
+            calls.append(key)
+            if len(calls) == 30:
+                raise OSError("MinIO went away")
+            return put(bucket, key, stream, length, content_type)
+
+        client.put_object = flaky_put
+        errors = []
+        worker = threading.Thread(
+            target=lambda: errors.append(
+                pytest.raises(OSError, restore_document, storage, "DOC_1")
+            ),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(10)
+
+        assert not worker.is_alive(), "rollback deadlocked on the document lock"
+        assert errors and client.objects == {}
+        assert (archive_dir / "DOC_1.tar.gz").exists()
+
+    def test_tar_data_held_in_memory_is_bounded(self, archive_dir, monkeypatch):
+        """Objects wait for a free slot before their bytes leave the tar."""
+        archive_document(FakeStorage(BOOK), "DOC_1")
+        monkeypatch.setattr(cache_archive, "_RESTORE_MAX_INFLIGHT_BYTES", 400)
+        storage = _SlowStorage()
+
+        assert restore_document(storage, "DOC_1") == len(BOOK)
+        assert storage.objects == BOOK
+        assert storage.max_running <= 3  # pages are 100-159 bytes
 
 
 class TestWhichDocumentsAreStale:

@@ -5,9 +5,25 @@ import importlib.util
 from pathlib import Path
 from unittest.mock import patch
 
-from data.db_models import DigitizedText, Document, Translation, User
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from data.db_models import Base, DigitizedText, Document, Translation, User
 
 _SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "backfill_search_vectors.py"
+
+
+@pytest.fixture
+def test_db_session():
+    """A private database: the backfill counts every row, so rows other tests
+    committed to the shared session engine must not be visible here."""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close()
+    engine.dispose()
 
 
 def _load():

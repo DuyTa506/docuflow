@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly DocuFlow export warm-up (after the 03:30 cache archive)
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+# No catch-up run at boot: it would compete with the GPU stack coming up.
+Persistent=false
+
+[Install]
+WantedBy=timers.target
