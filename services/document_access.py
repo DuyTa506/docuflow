@@ -4,8 +4,8 @@ Library staff split in two: the summariser (LIBRARY + MEMBER) works on their own
 uploads like a teacher does; the reviewer ("Hiệu đính, phê duyệt", LIBRARY +
 REVIEWER) uploads nothing and runs nothing, but sees every document owned by a
 LIBRARY-group account — library staff and the integration service account — and
-is the one, with ADMIN, who approves and pushes to the library. A teacher's
-documents are never shown to a reviewer.
+is the only one who approves and pushes to the library; ADMIN manages accounts,
+not content decisions. A teacher's documents are never shown to a reviewer.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ _REVIEWER_WRITES = frozenset(
 
 def can_approve(user) -> bool:
     """Approve / unapprove a document and push it to the library."""
-    return user.role in (REVIEWER, ADMIN)
+    return user.role == REVIEWER
 
 
 def visible_documents(user):

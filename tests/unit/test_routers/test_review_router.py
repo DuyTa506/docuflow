@@ -20,31 +20,31 @@ def test_get_review_status(client):
     assert resp.json()["sync_status"] == "NOT_SYNCED"
 
 
-def test_approve(admin_client):
+def test_approve(reviewer_client):
     with (
         patch("serving.routers.review_router.review.set_approved", return_value=VIEW) as setter,
         patch("serving.routers.review_router.export_service"),
     ):
-        resp = admin_client.put("/api/v2/documents/DOC_001/review", json={"approved": True})
+        resp = reviewer_client.put("/api/v2/documents/DOC_001/review", json={"approved": True})
     assert resp.status_code == 200
     assert resp.json()["review_status"] == "APPROVED"
     assert setter.call_args.kwargs["approved"] is True
 
 
-def test_approve_refused_is_409(admin_client):
+def test_approve_refused_is_409(reviewer_client):
     from services.document_review_service import ReviewRefused
 
     with patch(
         "serving.routers.review_router.review.set_approved",
         side_effect=ReviewRefused("OCR chưa xong"),
     ):
-        resp = admin_client.put("/api/v2/documents/DOC_001/review", json={"approved": True})
+        resp = reviewer_client.put("/api/v2/documents/DOC_001/review", json={"approved": True})
     assert resp.status_code == 409
     assert "OCR" in resp.json()["detail"]
 
 
-def test_approve_needs_a_boolean(admin_client):
-    resp = admin_client.put("/api/v2/documents/DOC_001/review", json={"approved": "yes please"})
+def test_approve_needs_a_boolean(reviewer_client):
+    resp = reviewer_client.put("/api/v2/documents/DOC_001/review", json={"approved": "yes please"})
     assert resp.status_code == 422
 
 
@@ -52,8 +52,8 @@ def test_review_of_unknown_document_is_404(client):
     assert client.get("/api/v2/documents/DOC_999/review").status_code == 404
 
 
-def test_library_sync_of_unapproved_document_is_409(admin_client):
-    resp = admin_client.post("/api/v2/documents/DOC_001/library-sync")
+def test_library_sync_of_unapproved_document_is_409(reviewer_client):
+    resp = reviewer_client.post("/api/v2/documents/DOC_001/library-sync")
     assert resp.status_code == 409
 
 
