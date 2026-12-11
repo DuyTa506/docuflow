@@ -48,7 +48,15 @@ async def run_parallel(
                 msg = f"{progress_label} {done}/{len(items)}"
                 await _maybe_await(on_progress(pct, msg))
 
-    await asyncio.gather(*(one(i, item) for i, item in enumerate(items)))
+    tasks = [asyncio.ensure_future(one(i, item)) for i, item in enumerate(items)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        # gather alone leaves the other items running after the first failure
+        # (a deleted book kept OCRing every remaining page); stop them.
+        for task in tasks:
+            task.cancel()
+        raise
     return results  # type: ignore[return-value]
 
 

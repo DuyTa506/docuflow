@@ -77,9 +77,12 @@ class RegisterRequest(BaseModel):
         default="TEACHER",
         description="User group: TEACHER (academic) or LIBRARY (library staff).",
     )
-    role: Literal["MEMBER"] = Field(
+    role: Literal["MEMBER", "REVIEWER", "ADMIN"] = Field(
         default="MEMBER",
-        description="Permission level. Only MEMBER is allowed for self-registration.",
+        description=(
+            "Permission level. Self-registration is MEMBER only; an ADMIN caller "
+            "may create any valid group/role pair (account is ACTIVE at once)."
+        ),
     )
 
 
@@ -90,11 +93,26 @@ class SetRoleRequest(BaseModel):
 
 
 class AdminUpdateUserRequest(BaseModel):
-    """ADMIN edits another user's profile. Omitted fields stay as they are."""
+    """ADMIN edits another user's profile. Omitted fields stay as they are.
+
+    group and role are validated as the resulting pair (REVIEWER needs LIBRARY).
+    """
 
     full_name: Optional[str] = None
     email: Optional[str] = None
     group: Optional[Literal["TEACHER", "LIBRARY"]] = None
+    role: Optional[Literal["MEMBER", "REVIEWER", "ADMIN"]] = None
+
+
+class AdminCreateUserRequest(BaseModel):
+    """ADMIN creates an ACTIVE account directly (no approval step)."""
+
+    username: str = Field(..., min_length=3, max_length=50)
+    password: str = Field(..., min_length=8, max_length=72)
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    group: Literal["TEACHER", "LIBRARY"] = "TEACHER"
+    role: Literal["MEMBER", "REVIEWER", "ADMIN"] = "MEMBER"
 
 
 class LoginRequest(BaseModel):
@@ -280,6 +298,9 @@ class TranslationResponse(BaseModel):
     total_pages: Optional[int] = None
     page_from: Optional[int] = None
     page_to: Optional[int] = None
+    # Units kept in the source language because the model's output was unusable
+    # (wrong language / degenerate). None: none recorded.
+    degraded_units: Optional[int] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 

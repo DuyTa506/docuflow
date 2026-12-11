@@ -20,12 +20,14 @@ services:
   #   1 luồng: 161 -> 175 tok/s · 8 luồng: 272 -> 303 tok/s tổng, TTFT 4,1 -> 2,8 s
   # MTP (--spec-type draft-mtp, drafter ggml-org Q8_0) KHÔNG bật: 1 luồng nhanh
   # hơn (~217 tok/s) nhưng 8 luồng chậm đi (263 tok/s) — pipeline luôn chạy song song.
+  # The key comes from LLAMA_API_KEY in SETUPS/llms/.env (read by compose from the
+  # project directory; untracked), never from this file.
   gemma-4-26b:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: llamacpp-gemma-4-26b
     environment:
       - LLAMA_ARG_HOST=0.0.0.0
-      - LLAMA_API_KEY=${LLAMA_API_KEY:-changeme}
+      - LLAMA_API_KEY=${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
     volumes:
       - ./models:/models
     command: >
@@ -33,7 +35,7 @@ services:
       --alias gemma-4-26b
       --host 0.0.0.0
       --port 8000
-      --api-key ${LLAMA_API_KEY:-changeme}
+      --api-key ${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
       --jinja
       --reasoning off
       --reasoning-budget 0
@@ -85,7 +87,7 @@ services:
     profiles: ["qwen"]
     environment:
       - LLAMA_ARG_HOST=0.0.0.0
-      - LLAMA_API_KEY=${LLAMA_API_KEY:-changeme}
+      - LLAMA_API_KEY=${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
     volumes:
       - ./models:/models
     command: >
@@ -93,7 +95,7 @@ services:
       --alias qwen3.5-9b
       --host 0.0.0.0
       --port 8000
-      --api-key ${LLAMA_API_KEY:-changeme}
+      --api-key ${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
       --jinja
       --reasoning off
       --ctx-size 131072
@@ -141,7 +143,7 @@ services:
     profiles: ["bonsai"]
     environment:
       - LLAMA_ARG_HOST=0.0.0.0
-      - LLAMA_API_KEY=${LLAMA_API_KEY:-changeme}
+      - LLAMA_API_KEY=${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
     volumes:
       - ./models:/models
     command: >
@@ -149,7 +151,7 @@ services:
       --alias bonsai-27b
       --host 0.0.0.0
       --port 8000
-      --api-key ${LLAMA_API_KEY:-changeme}
+      --api-key ${LLAMA_API_KEY:?set LLAMA_API_KEY in SETUPS/llms/.env}
       --jinja
       --reasoning off
       --reasoning-budget 0

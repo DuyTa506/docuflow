@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from config.settings import settings
 from data.database import get_db_manager
@@ -65,7 +66,7 @@ def _digest_stage_message(stage: str) -> str:
 async def ensure_extracted_activity(inp: PipelineStageInput) -> dict[str, int]:
     try:
         await ensure_extracted(inp.document_id)
-    except ValueError:
+    except ValueError as exc:
         # Still waiting on OCR — the UI polls pipeline-status, and showing
         # "Pipeline started"/RUNNING while OCR is PENDING reads as a stuck
         # pipeline. Tell the truth on every retry of the wait loop.
@@ -84,7 +85,9 @@ async def ensure_extracted_activity(inp: PipelineStageInput) -> dict[str, int]:
                 "attempt": _activity_attempt(),
             },
         )
-        raise
+        # BENIGN: still retryable (the poll loop), but temporalio logs it at DEBUG
+        # instead of a WARNING with a traceback on every poll.
+        raise ApplicationError(str(exc), category=ApplicationErrorCategory.BENIGN) from exc
     stages = _stages_copy(inp.completed_stages)
     update_pipeline_mirror(
         inp.document_id,

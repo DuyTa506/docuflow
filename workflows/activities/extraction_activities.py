@@ -54,7 +54,12 @@ async def run_extraction_activity(inp: ExtractionRunInput) -> dict[str, Any]:
         from temporalio.exceptions import ApplicationError
 
         from services.extractors.ocr_extractor import DegenerateOcrError
+        from services.storage_service import DocumentGoneError
 
+        # Deleted mid-run: the row never comes back, so a retry would only
+        # resume writing pages for a document nobody can see.
+        if isinstance(exc, DocumentGoneError):
+            raise ApplicationError(str(exc), type="DocumentGoneError", non_retryable=True) from exc
         # Belt-and-suspenders: the page loop skips DegenerateOcrError, but if
         # one leaks, Temporal must not resume the whole book on the same page.
         if isinstance(exc, DegenerateOcrError) or type(exc).__name__ == "DegenerateOcrError":

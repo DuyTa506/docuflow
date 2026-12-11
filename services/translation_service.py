@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from config.settings import normalize_lang_code, settings
 from data.database import get_db_manager
 from data.db_models import DigitizedText, Translation, TreeIndex
+from data.search_vectors import sync_offloaded_vector
 from services.base_service import BaseTaskService
 from services.task_manager import task_manager
 from utils.export_paths import overlay_rollback_enabled
@@ -472,6 +473,8 @@ class TranslationService(BaseTaskService):
             domain=domain,
             chunk_size=settings.translation_chunk_tokens,
         )
+        translator.document_id = document_id
+        translator.translation_id = translation_id
         if unit_cache is not None:
             translator.unit_cache = unit_cache
         from utils.domain_profile import termbase_forms, translation_glossary
@@ -668,7 +671,9 @@ class TranslationService(BaseTaskService):
 
                         t.translated_content = flatten_translated_elements(elements)
                     t.translation_mode = result.get("translation_mode")
+                    t.degraded_units = translator.degraded_report()
                     t.status = "IN_PROGRESS"
+                    sync_offloaded_vector(db, t)
 
         if translator.degraded_units:
             result["degraded_units"] = translator.degraded_units

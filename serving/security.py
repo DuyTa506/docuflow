@@ -8,6 +8,8 @@ attacker by minutes.
 
 from __future__ import annotations
 
+import logging
+import re
 import threading
 import time
 
@@ -74,6 +76,30 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class AuthStaleHeaderMiddleware:
+    """Add ``X-Auth-Stale: 1`` when ``get_current_user`` found a stale role/group claim.
+
+    The dependency marks ``request.state.auth_stale``; Starlette keeps request
+    state in ``scope["state"]``, so the flag is read from the same dict here.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+
+        async def send_with_flag(message):
+            if message["type"] == "http.response.start" and state.get("auth_stale"):
+                message.setdefault("headers", []).append((b"x-auth-stale", b"1"))
+            await send(message)
+
+        await self.app(scope, receive, send_with_flag)
 
 
 class NulByteGuard:
@@ -157,3 +183,28 @@ class LoginLimiter:
 
 
 login_limiter = LoginLimiter()
+
+
+# The SSE endpoint takes its JWT as ?token= (EventSource cannot send headers), and
+# uvicorn's access log writes the full URL, so the token would sit in the journal.
+_TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s]+")
+
+
+def _mask_token(value):
+    return _TOKEN_QUERY.sub(r"\1***", value) if isinstance(value, str) else value
+
+
+class TokenQueryRedactor(logging.Filter):
+    """Rewrites token=<value> to token=*** in a log record, message and args."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _mask_token(record.msg)
+        if isinstance(record.args, tuple):
+            record.args = tuple(_mask_token(arg) for arg in record.args)
+        return True
+
+
+def install_access_log_redaction() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, TokenQueryRedactor) for f in access.filters):
+        access.addFilter(TokenQueryRedactor())

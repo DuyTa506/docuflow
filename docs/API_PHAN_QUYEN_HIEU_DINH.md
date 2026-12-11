@@ -25,23 +25,72 @@ PUT /api/v2/auth/users/{user_id}/role
 → 422 giá trị role sai
 ```
 
-**API mới (chỉ ADMIN): sửa thông tin người dùng khác**
+**Quy tắc nghiệp vụ nhóm × quyền**
+
+| Nhóm \ Quyền | MEMBER | REVIEWER (Hiệu đính, phê duyệt) | ADMIN |
+|---|---|---|---|
+| TEACHER (Giảng viên) | được | **không** | được |
+| LIBRARY (Thư viện) | được | được | được |
+
+**API (chỉ ADMIN): sửa người dùng khác, gồm cả nhóm và quyền**
 
 ```
 PATCH /api/v2/auth/users/{user_id}
-{"full_name": "...", "email": "...", "group": "TEACHER" | "LIBRARY"}   (trường nào bỏ trống thì giữ nguyên)
-→ 200 UserResponse
-→ 400 email đã có người dùng, hoặc chuyển tài khoản REVIEWER sang nhóm TEACHER (đổi quyền trước)
+{"full_name": "...", "email": "...",
+ "group": "TEACHER" | "LIBRARY",
+ "role": "MEMBER" | "REVIEWER" | "ADMIN"}      (trường nào bỏ trống thì giữ nguyên)
+→ 200 UserResponse (đã mang nhóm và quyền mới)
+→ 400 email đã có người dùng; cặp nhóm × quyền sai (REVIEWER ngoài LIBRARY); tự đổi quyền của mình
 → 403 không phải ADMIN
 → 404 không có người dùng
-→ 422 giá trị group sai
+→ 422 giá trị group / role sai
 ```
 
-Người dùng tự sửa thông tin của mình vẫn dùng `PATCH /api/v2/auth/me` (`full_name`, `email`).
-Đổi quyền dùng `PUT /api/v2/auth/users/{user_id}/role` ở trên.
+Nhóm và quyền được kiểm tra theo **kết quả sau khi sửa**, nên đổi trong một lần gọi:
+- Giảng viên/MEMBER → Thư viện/REVIEWER: `{"group": "LIBRARY", "role": "REVIEWER"}`
+- Thư viện/REVIEWER → Giảng viên/MEMBER: `{"group": "TEACHER", "role": "MEMBER"}`
 
-Claim `role` trong JWT giữ giá trị cũ đến khi người dùng đăng nhập lại; API đọc quyền từ CSDL
-ở mỗi request. Đăng ký (`/auth/register`) vẫn chỉ nhận `MEMBER`.
+**API (chỉ ADMIN): tạo tài khoản**
+
+```
+POST /api/v2/auth/users
+{"username": "3-50 ký tự", "password": "8-72 ký tự", "full_name": "...", "email": "...",
+ "group": "TEACHER" | "LIBRARY",          (mặc định TEACHER)
+ "role": "MEMBER" | "REVIEWER" | "ADMIN"} (mặc định MEMBER)
+→ 201 UserResponse — tài khoản ACTIVE ngay, không cần duyệt
+→ 400 username/email đã có; REVIEWER ngoài LIBRARY
+→ 403 không phải ADMIN
+→ 422 thiếu trường hoặc sai độ dài, sai giá trị group / role
+```
+
+`POST /api/v2/auth/register`:
+- **Không có token admin** (người dùng tự đăng ký): chỉ MEMBER, trạng thái chờ duyệt;
+  gửi `role` khác MEMBER → 403.
+- **Có token của ADMIN** (form "Tạo người dùng" trong Quản lý người dùng): tài khoản ACTIVE
+  ngay, nhận đúng `group` / `role` gửi kèm (cùng quy tắc nhóm × quyền, sai → 400).
+
+Người dùng tự sửa thông tin của mình vẫn dùng `PATCH /api/v2/auth/me` (`full_name`, `email`).
+
+### Làm mới quyền sau khi admin đổi
+
+API luôn đọc quyền từ CSDL ở mỗi request, nhưng claim `role` / `group` trong JWT mà FE dùng để
+dựng menu và nút giữ giá trị cũ. Không cần đăng nhập lại:
+
+- Mọi response của request có token mà `role` hoặc `group` trong token khác CSDL đều có header
+  `X-Auth-Stale: 1` (kể cả response lỗi như 403). Token khớp thì không có header này.
+- Thấy header đó, FE gọi:
+
+```
+POST /api/v2/auth/refresh
+Authorization: Bearer <token hiện tại>      (không có body)
+→ 200 {"access_token": "...", "token_type": "bearer"}   (giống /auth/login)
+→ 401 thiếu token, token sai hoặc hết hạn
+→ 403 tài khoản không ở trạng thái ACTIVE
+```
+
+Token mới mang `role` / `group` hiện tại trong CSDL và **giữ nguyên thời hạn của token cũ** (làm
+mới chỉ cập nhật quyền, không kéo dài phiên đăng nhập). FE thay
+token cũ bằng token này rồi dựng lại menu theo claim mới. `/auth/login` không đổi.
 
 ## 2. Ai thấy tài liệu nào
 

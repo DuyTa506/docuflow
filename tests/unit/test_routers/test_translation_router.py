@@ -102,6 +102,31 @@ class TestGetTranslation:
         assert resp.json()["id"] == "TRANS_001"
         assert resp.json()["status"] == "COMPLETED"
 
+    def test_degraded_unit_count_is_exposed(self, client):
+        """Units kept in the source language (wrong language / degenerate output)."""
+        mock_t = _translation()
+        mock_t.degraded_units = {"count": 3, "samples": [{"reason": "wrong_language"}]}
+        with (
+            patch("serving.routers.translation_router.TranslationRepository") as MockRepo,
+            patch("serving.routers.translation_router.DocumentRepository") as MockDocRepo,
+        ):
+            MockRepo.return_value.get.return_value = mock_t
+            MockDocRepo.return_value.get_pages.return_value = []
+            resp = client.get("/api/v2/documents/DOC_001/translations/TRANS_001")
+        assert resp.json()["degraded_units"] == 3
+
+    def test_clean_translation_reports_no_degraded_units(self, client):
+        mock_t = _translation()
+        mock_t.degraded_units = None
+        with (
+            patch("serving.routers.translation_router.TranslationRepository") as MockRepo,
+            patch("serving.routers.translation_router.DocumentRepository") as MockDocRepo,
+        ):
+            MockRepo.return_value.get.return_value = mock_t
+            MockDocRepo.return_value.get_pages.return_value = []
+            resp = client.get("/api/v2/documents/DOC_001/translations/TRANS_001")
+        assert resp.json()["degraded_units"] is None
+
     def test_not_found_returns_404(self, client):
         with patch("serving.routers.translation_router.TranslationRepository") as MockRepo:
             MockRepo.return_value.get.return_value = None

@@ -1,6 +1,11 @@
 """Unit tests for preview text helpers."""
 
-from utils.preview_text import page_range, preview_flat_text, preview_translated_elements
+from utils.preview_text import (
+    PreviewSource,
+    page_range,
+    preview_flat_text,
+    preview_translated_elements,
+)
 
 
 class TestPreviewFlatText:
@@ -160,3 +165,62 @@ class TestPageRange:
 
     def test_unknown_total_keeps_the_requested_window(self):
         assert page_range(2, 3, None) == (2, 4)
+
+
+_WINDOWS = [(n, f) for n in (None, 1, 2, 3, 5, 50) for f in (1, 2, 3, 4, 7, 60)]
+
+
+class TestPreviewSourceMatchesTheUncachedPath:
+    """A PreviewSource is parsed once; every window cut from it must equal the
+    window the uncached helpers cut from the raw payload."""
+
+    ELEMENTS = [
+        {"page_number": 1, "text_content": "  A1  ", "bbox": {"x1": 0}, "label": "text"},
+        {"page_number": 1, "text_content": "   ", "text": "ignored"},
+        {"page_number": 2, "text_content": None, "text": " B-text "},
+        {"page_number": None, "text_content": "no page → 1"},
+        {"page_number": 3, "text_content": ""},
+        {"page_number": 1, "text_content": "A-late (unsorted)"},
+        {"page_number": 4, "text_content": "D1"},
+        {"page_number": 4, "text_content": "D2"},
+        {"page_number": 6, "text_content": "F1"},
+    ]
+
+    def test_element_windows(self):
+        source = PreviewSource.from_elements(self.ELEMENTS)
+        assert source.max_page == 6
+        for n, f in _WINDOWS:
+            assert source.window(n, f) == preview_translated_elements(
+                self.ELEMENTS, n, page_from=f
+            ), (n, f)
+
+    def test_element_source_keeps_only_page_and_text(self):
+        source = PreviewSource.from_elements(self.ELEMENTS)
+        assert all(set(e) == {"page_number", "text_content"} for e in source.elements)
+
+    def test_flat_windows_with_page_breaks(self):
+        text = "intro  \n" + SEP.join(f"  Page {i}  " for i in range(1, 8)) + "\n---\ntail "
+        source = PreviewSource.from_text(text)
+        for n, f in _WINDOWS:
+            assert source.window(n, f) == preview_flat_text(text, n, page_from=f), (n, f)
+
+    def test_flat_windows_without_breaks(self):
+        text = "".join(chr(0x61 + i % 26) for i in range(9500))
+        source = PreviewSource.from_text(text)
+        for n, f in _WINDOWS:
+            assert source.window(n, f) == preview_flat_text(text, n, page_from=f), (n, f)
+
+    def test_whole_text_is_returned_unchanged(self):
+        for text in (None, "", "kept as is\n---\nnot cut"):
+            assert PreviewSource.whole(text).window(1, 2) == (text, False)
+
+    def test_empty_text_is_not_cut(self):
+        assert PreviewSource.from_text("").window(1, 1) == ("", False)
+
+    def test_nbytes_grows_with_the_payload(self):
+        small = PreviewSource.from_text("x" * 10)
+        big = PreviewSource.from_text("x" * 100_000)
+        assert 0 < small.nbytes < big.nbytes
+        assert big.nbytes >= 100_000
+        elems = PreviewSource.from_elements(self.ELEMENTS)
+        assert elems.nbytes > sum(len(e["text_content"] or "") for e in elems.elements)

@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 from sqlalchemy import event
 
-from data.db_models import Document, Task, Translation
+from data.db_models import DigitizedText, Document, Task, Translation
 from data.repositories.document_repo import DocumentRepository
 from data.repositories.translation_repo import TranslationRepository
 
@@ -172,3 +172,68 @@ class TestDocumentsList:
 
         (doc,) = DocumentRepository(test_db_session).list_for_user(owner)
         assert doc.termbase == {"term": {"vi": "thuật ngữ", "en": "term"}}
+
+
+class TestPreviewGets:
+    """A page preview fetches the row's version stamp, not its blobs."""
+
+    def _translation(self, session) -> Translation:
+        doc = _document(session, _uid("USR"))
+        row = Translation(
+            id=_uid("TR"),
+            document_id=doc.id,
+            target_language="vi",
+            translated_content="x" * 1000,
+            translated_elements="[]",
+            translation_mode="block_based",
+            status="COMPLETED",
+        )
+        session.add(row)
+        session.flush()
+        session.expunge_all()
+        return row
+
+    def test_translation_get_without_blobs(self, test_db_session):
+        row = self._translation(test_db_session)
+        with _captured_selects(test_db_session) as selects:
+            got = TranslationRepository(test_db_session).get(
+                row.id, row.document_id, load_blobs=False
+            )
+        assert got.updated_at is not None and got.translation_mode == "block_based"
+        assert len(selects) == 1
+        assert "translations.translated_content AS" not in selects[0]
+        assert "translations.translated_elements AS" not in selects[0]
+        # Still readable on demand.
+        assert got.translated_content == "x" * 1000
+
+    def test_translation_get_loads_blobs_by_default(self, test_db_session):
+        row = self._translation(test_db_session)
+        with _captured_selects(test_db_session) as selects:
+            TranslationRepository(test_db_session).get(row.id, row.document_id)
+        assert "translations.translated_content AS" in selects[0]
+
+    def test_digitized_text_without_blobs(self, test_db_session):
+        doc = _document(test_db_session, _uid("USR"))
+        test_db_session.add(
+            DigitizedText(
+                id=_uid("DT"),
+                document_id=doc.id,
+                ocr_content="o" * 500,
+                normalized_content="n" * 500,
+            )
+        )
+        test_db_session.flush()
+        test_db_session.expunge_all()
+
+        repo = DocumentRepository(test_db_session)
+        with _captured_selects(test_db_session) as selects:
+            dt = repo.get_digitized_text(doc.id, load_blobs=False)
+        assert dt.updated_at is not None
+        assert "digitized_texts.ocr_content AS" not in selects[0]
+        assert "digitized_texts.normalized_content AS" not in selects[0]
+        assert dt.normalized_content == "n" * 500
+
+        test_db_session.expunge_all()
+        with _captured_selects(test_db_session) as selects:
+            repo.get_digitized_text(doc.id)
+        assert "digitized_texts.normalized_content AS" in selects[0]

@@ -11,6 +11,7 @@ POST /api/v2/documents/{id}/translations/{tid}/upload       — Override via .tx
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Path, Query, Response, UploadFile
@@ -29,13 +30,33 @@ from services.export_service import PageViewUnavailable, export_service
 from services.translation_service import TranslationService
 from utils.file_download import build_bytes_file_response, build_stored_file_response
 from utils.file_upload import extract_text_from_upload
-from utils.preview_text import page_range, preview_flat_text, preview_translated_elements
+from utils.preview_cache import preview_cache
+from utils.preview_text import PreviewSource, page_range
 from utils.translation_elements import deserialize_translated_elements
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v2/documents", tags=["translations"])
 _svc = TranslationService()
+_ELEMENT_MODES = ("element_based", "block_based")
+
+
+def _preview_source(t) -> PreviewSource:
+    """The translation parsed for page windows; read and parsed once per updated_at."""
+
+    def load() -> PreviewSource:
+        content = t.translated_content
+        if not content:
+            return PreviewSource.whole(content)
+        if t.translation_mode in _ELEMENT_MODES and (raw := t.translated_elements):
+            elements = deserialize_translated_elements(raw)
+            return (
+                PreviewSource.from_elements(elements) if elements else PreviewSource.whole(content)
+            )
+        return PreviewSource.from_text(content)
+
+    version = t.updated_at if isinstance(t.updated_at, datetime) else None
+    return preview_cache.get_or_load(("translation", t.id), version, load)
 
 
 @router.post("/{document_id}/translations", response_model=TaskSubmittedResponse)
@@ -159,30 +180,26 @@ def get_translation(
     get_authorized_document(document_id, _user, db)
     trans_repo = TranslationRepository(db)
     doc_repo = DocumentRepository(db)
-    t = trans_repo.get(translation_id, document_id)
+    if preview_pages:
+        # A page window reads the row's blobs only on a preview-cache miss.
+        t = trans_repo.get(translation_id, document_id, load_blobs=False)
+    else:
+        t = trans_repo.get(translation_id, document_id)
     if not t:
         raise HTTPException(status_code=404, detail="Translation not found")
 
-    content = t.translated_content
     truncated = False
     if preview_pages:
         # A page window must not load every Page row just to count them.
         total_page_count = doc_repo.count_pages(document_id) or None
+        source = _preview_source(t)
+        if source.max_page is not None:
+            total_page_count = source.max_page
+        content, truncated = source.window(preview_pages, page_from)
     else:
+        content = t.translated_content
         total_pages = doc_repo.get_pages(document_id)
         total_page_count = len(total_pages) if total_pages else None
-
-    if preview_pages and content:
-        if t.translation_mode in ("element_based", "block_based") and t.translated_elements:
-            elements = deserialize_translated_elements(t.translated_elements)
-            if elements:
-                max_page = max((e.get("page_number") or 1) for e in elements)
-                total_page_count = max_page
-                content, truncated = preview_translated_elements(
-                    elements, preview_pages, page_from=page_from
-                )
-        else:
-            content, truncated = preview_flat_text(content, preview_pages, page_from=page_from)
 
     first_page, last_page = page_range(page_from, preview_pages, total_page_count)
     if preview_pages and content and last_page is None and total_page_count:
@@ -199,9 +216,17 @@ def get_translation(
         total_pages=total_page_count,
         page_from=first_page,
         page_to=last_page,
+        degraded_units=_degraded_count(t),
         created_at=t.created_at.isoformat() if t.created_at else None,
         updated_at=t.updated_at.isoformat() if t.updated_at else None,
     )
+
+
+def _degraded_count(t) -> Optional[int]:
+    """Count from ``Translation.degraded_units`` ({"count", "samples"}), if recorded."""
+    report = getattr(t, "degraded_units", None)
+    count = report.get("count") if isinstance(report, dict) else None
+    return count if isinstance(count, int) else None
 
 
 @router.get("/{document_id}/translations/{translation_id}/download")
@@ -325,6 +350,7 @@ async def upload_translation(
         translated_content=t.translated_content,
         translation_mode=t.translation_mode,
         status=t.status,
+        degraded_units=_degraded_count(t),
         created_at=t.created_at.isoformat() if t.created_at else None,
         updated_at=t.updated_at.isoformat() if t.updated_at else None,
     )

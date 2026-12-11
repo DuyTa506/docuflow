@@ -1,5 +1,8 @@
 from unittest.mock import MagicMock, patch
 
+from api.dependencies import get_current_user, get_db
+from services.auth_service import AuthService
+
 
 def _user(role="MEMBER", status="ACTIVE"):
     u = MagicMock()
@@ -43,6 +46,90 @@ class TestRegister:
                 },
             )
         assert resp.status_code == 400
+
+
+class TestRegisterByAdmin:
+    """The user manager creates accounts through /register: an admin caller gets
+    an ACTIVE account with the requested role; anyone else stays MEMBER + pending."""
+
+    BODY = {"username": "rev1", "password": "pass12345", "group": "LIBRARY"}
+
+    def _as(self, user):
+        from api.dependencies import get_optional_admin
+        from serving.workflow_api import app
+
+        app.dependency_overrides[get_optional_admin] = lambda: user
+
+    def test_admin_creates_an_active_reviewer(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.return_value = _user(role="REVIEWER")
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "REVIEWER"})
+        assert resp.status_code == 201
+        kwargs = mock_auth.admin_create_user.call_args.kwargs
+        assert (kwargs["group"], kwargs["role"]) == ("LIBRARY", "REVIEWER")
+        mock_auth.register_user.assert_not_called()
+
+    def test_admin_created_member_skips_approval_too(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.return_value = _user()
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "MEMBER"})
+        assert resp.status_code == 201
+        mock_auth.admin_create_user.assert_called_once()
+        mock_auth.register_user.assert_not_called()
+
+    def test_admin_refusal_is_400(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.side_effect = ValueError(
+                "Role REVIEWER requires the LIBRARY group"
+            )
+            resp = client.post(
+                "/api/v2/auth/register",
+                json={**self.BODY, "group": "TEACHER", "role": "REVIEWER"},
+            )
+        assert resp.status_code == 400
+
+    def test_anonymous_cannot_ask_for_reviewer(self, client):
+        self._as(None)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "REVIEWER"})
+        assert resp.status_code == 403
+        mock_auth.register_user.assert_not_called()
+        mock_auth.admin_create_user.assert_not_called()
+
+    def test_anonymous_member_still_self_registers(self, client):
+        self._as(None)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.register_user.return_value = _user(status="PENDING_APPROVAL")
+            resp = client.post("/api/v2/auth/register", json=self.BODY)
+        assert resp.status_code == 201
+        mock_auth.register_user.assert_called_once()
+        mock_auth.admin_create_user.assert_not_called()
+
+
+class TestOptionalAdmin:
+    def _call(self, token, user):
+        from api.dependencies import get_optional_admin
+
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = user
+        with patch("services.auth_service.AuthService.decode_token", return_value={"sub": "U"}):
+            return get_optional_admin(token=token, db=db)
+
+    def test_no_token_is_anonymous(self):
+        assert self._call(None, _user(role="ADMIN")) is None
+
+    def test_member_token_is_anonymous(self):
+        assert self._call("t", _user(role="MEMBER")) is None
+
+    def test_inactive_admin_is_anonymous(self):
+        assert self._call("t", _user(role="ADMIN", status="DISABLED")) is None
+
+    def test_active_admin_is_returned(self):
+        admin = _user(role="ADMIN")
+        assert self._call("t", admin) is admin
 
 
 class TestLogin:
@@ -197,3 +284,137 @@ class TestChangePassword:
             },
         )
         assert resp.status_code == 422
+
+
+class TestRefreshToken:
+    """POST /auth/refresh: a new token carrying the role and group stored in the DB.
+
+    The FE reads the role claim for its menus; after an admin changes the role,
+    the old token is stale until refreshed (or until the next login).
+    """
+
+    def test_returns_token_with_current_db_role_and_group(self, mock_db):
+        from fastapi.testclient import TestClient
+
+        from serving.workflow_api import app
+
+        reviewer = _user(role="REVIEWER")
+        reviewer.group = "LIBRARY"
+        app.dependency_overrides[get_current_user] = lambda: reviewer
+        app.dependency_overrides[get_db] = lambda: mock_db
+        try:
+            resp = TestClient(app).post("/api/v2/auth/refresh")
+        finally:
+            app.dependency_overrides.clear()
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["token_type"] == "bearer"
+        claims = AuthService.decode_token(body["access_token"])
+        assert (claims["sub"], claims["role"], claims["group"]) == (
+            "USR_001",
+            "REVIEWER",
+            "LIBRARY",
+        )
+
+    def test_refreshed_token_keeps_the_original_expiry(self, mock_db):
+        """Refresh updates the claims only; it must not extend a session forever."""
+        from datetime import timedelta
+
+        old = AuthService.create_access_token(
+            {"sub": "USR_001", "role": "MEMBER", "group": "TEACHER"},
+            expires_delta=timedelta(minutes=10),
+        )
+        reviewer = _user(role="REVIEWER")
+        reviewer.group = "LIBRARY"
+        resp = _real_auth_call(mock_db, reviewer, "post", "/api/v2/auth/refresh", old)
+        assert resp.status_code == 200
+        new_claims = AuthService.decode_token(resp.json()["access_token"])
+        assert new_claims["role"] == "REVIEWER"
+        assert abs(new_claims["exp"] - AuthService.decode_token(old)["exp"]) <= 1
+
+    def test_without_token_is_401(self):
+        from fastapi.testclient import TestClient
+
+        from serving.workflow_api import app
+
+        resp = TestClient(app).post("/api/v2/auth/refresh")
+        assert resp.status_code == 401
+
+    def test_inactive_user_cannot_refresh(self, mock_db):
+        token = _token(role="MEMBER", group="TEACHER")
+        resp = _real_auth_call(
+            mock_db, _user(status="DISABLED"), "post", "/api/v2/auth/refresh", token
+        )
+        assert resp.status_code == 403
+
+    def test_does_not_touch_the_login_limiter(self, mock_db):
+        token = _token(role="MEMBER", group="TEACHER")
+        with patch("serving.routers.auth_router.login_limiter") as limiter:
+            resp = _real_auth_call(mock_db, _user(), "post", "/api/v2/auth/refresh", token)
+        assert resp.status_code == 200
+        assert limiter.method_calls == []
+
+
+class TestStaleTokenHeader:
+    """X-Auth-Stale: 1 when the token's role/group claim no longer matches the DB."""
+
+    def test_role_changed_marks_response_stale(self, mock_db):
+        token = _token(role="MEMBER", group="TEACHER")
+        resp = _real_auth_call(mock_db, _user(role="ADMIN"), "get", "/api/v2/auth/me", token)
+        assert resp.status_code == 200
+        assert resp.headers.get("X-Auth-Stale") == "1"
+
+    def test_group_changed_marks_response_stale(self, mock_db):
+        token = _token(role="MEMBER", group="LIBRARY")
+        resp = _real_auth_call(mock_db, _user(), "get", "/api/v2/auth/me", token)
+        assert resp.headers.get("X-Auth-Stale") == "1"
+
+    def test_matching_claims_have_no_header(self, mock_db):
+        token = _token(role="MEMBER", group="TEACHER")
+        resp = _real_auth_call(mock_db, _user(), "get", "/api/v2/auth/me", token)
+        assert resp.status_code == 200
+        assert "X-Auth-Stale" not in resp.headers
+
+    def test_stale_header_also_on_a_refused_request(self, mock_db):
+        # A demoted user calling an admin route still learns to refresh.
+        token = _token(role="ADMIN", group="TEACHER")
+        resp = _real_auth_call(mock_db, _user(), "get", "/api/v2/auth/users", token)
+        assert resp.status_code == 403
+        assert resp.headers.get("X-Auth-Stale") == "1"
+
+    def test_refreshed_token_is_no_longer_stale(self, mock_db):
+        old = _token(role="MEMBER", group="TEACHER")
+        reviewer = _user(role="REVIEWER")
+        reviewer.group = "LIBRARY"
+        fresh = _real_auth_call(mock_db, reviewer, "post", "/api/v2/auth/refresh", old)
+        assert fresh.headers.get("X-Auth-Stale") == "1"
+        new = fresh.json()["access_token"]
+        resp = _real_auth_call(mock_db, reviewer, "get", "/api/v2/auth/me", new)
+        assert "X-Auth-Stale" not in resp.headers
+
+    def test_anonymous_request_has_no_header(self):
+        from fastapi.testclient import TestClient
+
+        from serving.workflow_api import app
+
+        resp = TestClient(app).get("/health/live")
+        assert "X-Auth-Stale" not in resp.headers
+
+
+def _token(role: str, group: str) -> str:
+    return AuthService.create_access_token({"sub": "USR_001", "role": role, "group": group})
+
+
+def _real_auth_call(mock_db, db_user, method: str, path: str, token: str):
+    """Run the real get_current_user against a DB that returns ``db_user``."""
+    from fastapi.testclient import TestClient
+
+    from serving.workflow_api import app
+
+    mock_db.query.return_value.filter.return_value.first.return_value = db_user
+    app.dependency_overrides[get_db] = lambda: mock_db
+    try:
+        client = TestClient(app, raise_server_exceptions=True)
+        return getattr(client, method)(path, headers={"Authorization": f"Bearer {token}"})
+    finally:
+        app.dependency_overrides.clear()

@@ -151,6 +151,23 @@ class TestSearchQueryShape:
             "&& phraseto_tsquery('simple', 'tần'))"
         ) in sql
 
+    def test_offloaded_content_matches_its_app_written_vector(self):
+        """Text offloaded to MinIO has a NULL inline column: its words live in the
+        app-written column and are matched by the same tsquery."""
+        sql = _search_postgres(["content"], "建模", inline_params=True)
+        assert (
+            "digitized_texts.normalized_content IS NULL AND "
+            "(digitized_texts.normalized_offloaded_tsv @@ phraseto_tsquery('simple', ' 建  模 '))"
+        ) in sql
+
+    def test_offloaded_translations_match_their_app_written_vector(self):
+        sql = _search_postgres(["translations"], " biến tần ", inline_params=True)
+        assert (
+            "translations.translated_content IS NULL AND "
+            "(translations.translated_offloaded_tsv @@ (phraseto_tsquery('simple', 'biến') "
+            "&& phraseto_tsquery('simple', 'tần')))"
+        ) in sql
+
     def test_snippet_finds_a_contiguous_chinese_query(self):
         text = "前言" * 80 + "基于Simulink的建模与仿真研究方法" + "结论" * 80
         snippet = SearchService._extract_snippet(text, "建模")
@@ -230,3 +247,34 @@ class TestSearchSqliteFallback:
         trans_sql = next(s for s in statements if "FROM translations" in s)
         assert "digitized_texts.ocr_content AS" not in content_sql
         assert "translations.translated_elements AS" not in trans_sql
+
+    def test_offloaded_translation_snippet_reads_minio(self, test_db_session):
+        from sqlalchemy import true
+
+        from data.db_models import Translation
+
+        self._seed(test_db_session)
+        test_db_session.add(
+            Translation(
+                id="TR_903",
+                document_id="DOC_901",
+                target_language="vi",
+                translated_content=None,
+                translated_content_key="documents/DOC_901/translations/TR_903.md",
+            )
+        )
+        test_db_session.flush()
+        storage = MagicMock()
+        storage.exists.return_value = True
+        storage.get_bytes.return_value = "Bộ nghịch lưu inverter một pha".encode()
+
+        with (
+            patch.object(SearchService, "_word_match", return_value=true()),
+            patch("utils.content_storage.get_object_storage", return_value=storage),
+        ):
+            hit = SearchService().search(
+                test_db_session, "inverter", search_in=["translations"], is_admin=True
+            )
+
+        snippets = {i["id"]: i["snippet"] for i in hit["items"]}
+        assert snippets["DOC_901"] == "Bộ nghịch lưu inverter một pha"

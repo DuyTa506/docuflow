@@ -24,6 +24,7 @@ from data.db_models import (
     TreeIndex,
     TreeNode,
 )
+from data.search_vectors import sync_offloaded_vector
 
 # Digest-side JSON a document listing never shows (termbase alone reaches 40 KB).
 _LIST_DEFERRED = (
@@ -157,9 +158,19 @@ class DocumentRepository:
 
     # ── DigitizedText ───────────────────────────────────────────────
 
-    def get_digitized_text(self, document_id: str) -> Optional[DigitizedText]:
-        """Return the (first) DigitizedText row for a document, or None."""
-        return self.db.query(DigitizedText).filter(DigitizedText.document_id == document_id).first()
+    def get_digitized_text(
+        self, document_id: str, *, load_blobs: bool = True
+    ) -> Optional[DigitizedText]:
+        """Return the (first) DigitizedText row for a document, or None.
+
+        ``load_blobs=False`` leaves the inline text columns unloaded until read.
+        """
+        query = self.db.query(DigitizedText)
+        if not load_blobs:
+            query = query.options(
+                defer(DigitizedText.ocr_content), defer(DigitizedText.normalized_content)
+            )
+        return query.filter(DigitizedText.document_id == document_id).first()
 
     def update_digitized_text(self, document_id: str, content: str) -> Optional[DigitizedText]:
         """Overwrite normalized_content with user-uploaded correction."""
@@ -167,6 +178,7 @@ class DocumentRepository:
         if dt:
             dt.normalized_content = content
             dt.text_overridden = True
+            sync_offloaded_vector(self.db, dt)
             self.db.commit()
             self.db.refresh(dt)
         return dt

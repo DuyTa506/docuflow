@@ -3,6 +3,7 @@ Authentication & user management endpoints.
 
 POST  /api/v2/auth/register
 POST  /api/v2/auth/login
+POST  /api/v2/auth/refresh          — new token with the current DB role/group
 GET   /api/v2/auth/me
 PATCH /api/v2/auth/me
 PUT   /api/v2/auth/me/password
@@ -12,13 +13,22 @@ PUT   /api/v2/auth/users/{user_id}/role — set MEMBER / REVIEWER / ADMIN (ADMIN
 DELETE /api/v2/auth/users/{user_id}    — delete user (ADMIN)
 """
 
+import time
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from api.dependencies import get_current_user, get_db, require_role
+from api.dependencies import (
+    get_current_user,
+    get_db,
+    get_optional_admin,
+    oauth2_scheme,
+    require_role,
+)
 from api.schemas import (
+    AdminCreateUserRequest,
     AdminUpdateUserRequest,
     ChangePasswordRequest,
     LoginRequest,
@@ -29,8 +39,8 @@ from api.schemas import (
     UserResponse,
 )
 from data.db_models import User
-from serving.security import login_limiter
 from services.auth_service import AuthService
+from serving.security import login_limiter
 
 router = APIRouter(prefix="/api/v2/auth", tags=["auth"])
 
@@ -54,9 +64,34 @@ def _to_user_response(user: User) -> UserResponse:
 
 
 @router.post("/register", response_model=UserResponse, status_code=201)
-def register(body: RegisterRequest, db: Session = Depends(get_db)):
-    """Register a new user. Accounts start PENDING_APPROVAL until an admin activates them."""
+def register(
+    body: RegisterRequest,
+    db: Session = Depends(get_db),
+    admin: Optional[User] = Depends(get_optional_admin),
+):
+    """Register a new user.
+
+    Anonymous: MEMBER only, PENDING_APPROVAL until an admin activates it.
+    Called by a signed-in ADMIN (the user manager's "create" form): the account
+    is ACTIVE at once with the requested group/role (REVIEWER needs LIBRARY).
+    """
     try:
+        if admin is not None:
+            user = _auth.admin_create_user(
+                db,
+                username=body.username,
+                password=body.password,
+                full_name=body.full_name,
+                email=body.email,
+                group=body.group,
+                role=body.role,
+            )
+            return _to_user_response(user)
+        if body.role != "MEMBER":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can create REVIEWER or ADMIN accounts",
+            )
         user = _auth.register_user(
             db,
             username=body.username,
@@ -100,6 +135,31 @@ def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
             detail=f"Account is {user.status}",
         )
     token = _auth.create_access_token({"sub": user.id, "role": user.role, "group": user.group})
+    return TokenResponse(access_token=token)
+
+
+# ── Refresh ─────────────────────────────────────────────────────────
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh(
+    user: User = Depends(get_current_user),
+    current: Optional[str] = Depends(oauth2_scheme),
+):
+    """Issue a new token carrying the role and group currently in the DB.
+
+    Needs a valid token of an ACTIVE user. Call it when a response carries
+    ``X-Auth-Stale: 1`` (an admin changed the role/group), instead of logging in again.
+    The new token keeps the old one's expiry: refresh updates claims, it does not
+    extend the session.
+    """
+    expires_delta = None
+    claims = _auth.decode_token(current) if current else None
+    if claims and claims.get("exp"):
+        expires_delta = timedelta(seconds=max(0, int(claims["exp"]) - int(time.time())))
+    token = _auth.create_access_token(
+        {"sub": user.id, "role": user.role, "group": user.group}, expires_delta=expires_delta
+    )
     return TokenResponse(access_token=token)
 
 
@@ -207,6 +267,35 @@ def set_user_role(
     return _to_user_response(user)
 
 
+# ── Create a user (ADMIN) ───────────────────────────────────────────
+
+
+@router.post("/users", response_model=UserResponse, status_code=201)
+def admin_create_user(
+    body: AdminCreateUserRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_role("ADMIN")),
+):
+    """Create an ACTIVE account with its group and role (ADMIN only).
+
+    Self-registration only makes pending MEMBER accounts; this is how an admin
+    adds a reviewer (LIBRARY/REVIEWER) or another admin directly.
+    """
+    try:
+        user = _auth.admin_create_user(
+            db,
+            username=body.username,
+            password=body.password,
+            full_name=body.full_name,
+            email=body.email,
+            group=body.group,
+            role=body.role,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _to_user_response(user)
+
+
 # ── Edit another user (ADMIN) ───────────────────────────────────────
 
 
@@ -215,12 +304,22 @@ def admin_update_user(
     user_id: str,
     body: AdminUpdateUserRequest,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_role("ADMIN")),
+    admin: User = Depends(require_role("ADMIN")),
 ):
-    """Edit a user's full name, email or group (ADMIN only). Role: PUT .../role."""
+    """Edit a user's full name, email, group or role (ADMIN only).
+
+    Group and role are checked as the resulting pair: TEACHER/MEMBER →
+    LIBRARY/REVIEWER is one call. An admin cannot change their own role.
+    """
     try:
         user = _auth.admin_update_user(
-            db, user_id, full_name=body.full_name, email=body.email, group=body.group
+            db,
+            user_id,
+            full_name=body.full_name,
+            email=body.email,
+            group=body.group,
+            role=body.role,
+            requesting_user_id=admin.id,
         )
     except ValueError as exc:
         msg = str(exc)

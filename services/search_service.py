@@ -8,7 +8,7 @@ Returns the same item shape as GET /api/v2/documents (DocumentListItem).
 from functools import reduce
 from typing import List, Optional, Set, Tuple
 
-from sqlalchemy import func, literal_column, or_
+from sqlalchemy import and_, func, literal_column, or_
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import Session, load_only
 
@@ -102,6 +102,7 @@ class SearchService:
             dt_q = dt_q.filter(
                 self._word_match(
                     "digitized_texts.normalized_content_tsv",
+                    "digitized_texts.normalized_offloaded_tsv",
                     DigitizedText.normalized_content,
                     query,
                     is_postgres,
@@ -148,11 +149,18 @@ class SearchService:
         if "translations" in search_in:
             trans_q = (
                 db.query(Translation)
-                .options(load_only(Translation.document_id, Translation.translated_content))
+                .options(
+                    load_only(
+                        Translation.document_id,
+                        Translation.translated_content,
+                        Translation.translated_content_key,
+                    )
+                )
                 .join(Document, Translation.document_id == Document.id)
                 .filter(
                     self._word_match(
                         "translations.translated_content_tsv",
+                        "translations.translated_offloaded_tsv",
                         Translation.translated_content,
                         query,
                         is_postgres,
@@ -166,7 +174,10 @@ class SearchService:
             for t in trans_q.limit(limit + offset + 50).all():
                 if t.document_id in seen_ids:
                     continue
-                snippet = self._extract_snippet(t.translated_content or "", query)
+                from utils.content_storage import read_text_field
+
+                text = read_text_field(inline=t.translated_content, key=t.translated_content_key)
+                snippet = self._extract_snippet(text, query)
                 matches.append((t.document_id, snippet, "translations"))
                 seen_ids.add(t.document_id)
 
@@ -186,15 +197,20 @@ class SearchService:
         return {"items": items, "total": total, "query": query}
 
     @staticmethod
-    def _word_match(tsv_column: str, text_column, query: str, is_postgres: bool):
+    def _word_match(
+        tsv_column: str, offloaded_tsv_column: str, text_column, query: str, is_postgres: bool
+    ):
         """Postgres: words in the stored tsvector column (GIN; never re-parses the
         text, even on a seq scan). Each whitespace piece is a phrase, Han characters
-        spaced like the index so they must be adjacent; pieces are ANDed.
+        spaced like the index so they must be adjacent; pieces are ANDed. Text
+        offloaded to MinIO (inline NULL) matches its app-written column instead.
         Elsewhere (SQLite tests): substring ILIKE."""
         if is_postgres:
-            tsv = literal_column(tsv_column, type_=TSVECTOR)
             phrases = [func.phraseto_tsquery("simple", space_han(p)) for p in query.split()]
-            return tsv.op("@@")(reduce(lambda a, b: a.op("&&")(b), phrases))
+            tsquery = reduce(lambda a, b: a.op("&&")(b), phrases)
+            inline = literal_column(tsv_column, type_=TSVECTOR).op("@@")(tsquery)
+            offloaded = literal_column(offloaded_tsv_column, type_=TSVECTOR).op("@@")(tsquery)
+            return or_(inline, and_(text_column.is_(None), offloaded))
         return text_column.ilike(f"%{query}%")
 
     @staticmethod

@@ -1,4 +1,4 @@
-"""Stored tsvector columns behind word search (startup ensure + Alembic 007/008)."""
+"""Stored tsvector columns behind word search (startup ensure + Alembic 007/008/009)."""
 
 import importlib.util
 from pathlib import Path
@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from data.database import _SEARCH_VECTOR_DDL, DatabaseManager
 from data.db_models import DigitizedText, Translation
-from data.search_vectors import space_han
+from data.search_vectors import space_han, sync_offloaded_vector
 
 _VERSIONS = Path(__file__).resolve().parents[3] / "alembic" / "versions"
 
@@ -35,6 +35,16 @@ _EXPECTED_007 = [
     "CREATE INDEX IF NOT EXISTS ix_translations_translated_tsv "
     "ON translations USING GIN (translated_content_tsv)",
     "DROP INDEX IF EXISTS ix_digitized_texts_fts",
+]
+
+# Plain columns the app fills from text offloaded to MinIO (Alembic 009).
+_EXPECTED_OFFLOADED = [
+    "ALTER TABLE digitized_texts ADD COLUMN IF NOT EXISTS normalized_offloaded_tsv tsvector",
+    "CREATE INDEX IF NOT EXISTS ix_digitized_texts_normalized_offloaded_tsv "
+    "ON digitized_texts USING GIN (normalized_offloaded_tsv)",
+    "ALTER TABLE translations ADD COLUMN IF NOT EXISTS translated_offloaded_tsv tsvector",
+    "CREATE INDEX IF NOT EXISTS ix_translations_translated_offloaded_tsv "
+    "ON translations USING GIN (translated_offloaded_tsv)",
 ]
 
 _DROP_DT = [
@@ -91,18 +101,20 @@ def test_query_side_spaces_han_characters_like_the_index():
 
 
 def test_startup_ensure_adds_generated_columns_and_gin_indexes(tmp_path):
-    assert _ensure(tmp_path, [None, None]) == _EXPECTED
+    assert _ensure(tmp_path, [None, None]) == _EXPECTED + _EXPECTED_OFFLOADED
 
 
 def test_startup_ensure_replaces_the_old_expression(tmp_path):
     """Postgres cannot ALTER a generated expression: drop + re-add, once."""
     old_tr = _OLD_GENERATED.replace("normalized", "translated")
-    assert _ensure(tmp_path, [_OLD_GENERATED, old_tr]) == _DROP_DT + _DROP_TR + _EXPECTED
+    assert _ensure(tmp_path, [_OLD_GENERATED, old_tr]) == (
+        _DROP_DT + _DROP_TR + _EXPECTED + _EXPECTED_OFFLOADED
+    )
 
 
 def test_startup_ensure_keeps_a_current_column(tmp_path):
     new_tr = _NEW_GENERATED.replace("normalized", "translated")
-    assert _ensure(tmp_path, [_NEW_GENERATED, new_tr]) == _EXPECTED
+    assert _ensure(tmp_path, [_NEW_GENERATED, new_tr]) == _EXPECTED + _EXPECTED_OFFLOADED
 
 
 def test_startup_ensure_is_a_noop_off_postgres(tmp_path):
@@ -156,3 +168,101 @@ def test_orm_never_writes_the_generated_columns():
     """Server-generated columns stay unmapped, so ORM inserts/updates never name them."""
     assert "normalized_content_tsv" not in DigitizedText.__table__.c
     assert "translated_content_tsv" not in Translation.__table__.c
+    assert "normalized_offloaded_tsv" not in DigitizedText.__table__.c
+    assert "translated_offloaded_tsv" not in Translation.__table__.c
+
+
+def test_migration_009_follows_008_and_adds_the_offloaded_columns():
+    module = _load("009_search_offloaded_text")
+
+    module.upgrade()
+
+    assert module.revision == "009_search_offloaded_text"
+    assert module.down_revision == "008_search_han_tokens"
+    executed = [_flat(c.args[0]) for c in module.op.execute.call_args_list]
+    assert executed == _EXPECTED_OFFLOADED
+
+
+def test_migration_009_downgrade_drops_only_the_offloaded_columns():
+    module = _load("009_search_offloaded_text")
+
+    module.downgrade()
+
+    executed = [_flat(c.args[0]) for c in module.op.execute.call_args_list]
+    assert executed == [
+        "DROP INDEX IF EXISTS ix_digitized_texts_normalized_offloaded_tsv",
+        "ALTER TABLE digitized_texts DROP COLUMN IF EXISTS normalized_offloaded_tsv",
+        "DROP INDEX IF EXISTS ix_translations_translated_offloaded_tsv",
+        "ALTER TABLE translations DROP COLUMN IF EXISTS translated_offloaded_tsv",
+    ]
+
+
+def test_migration_009_is_a_noop_off_postgres():
+    module = _load("009_search_offloaded_text")
+    module.op.get_bind.return_value.dialect.name = "sqlite"
+
+    module.upgrade()
+    module.downgrade()
+
+    module.op.execute.assert_not_called()
+
+
+def _postgres_session():
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "postgresql"
+    return db
+
+
+def _executed(db):
+    return [(_flat(c.args[0]), c.args[1]) for c in db.execute.call_args_list]
+
+
+def test_offloaded_text_gets_the_generated_column_expression():
+    """Same words as an inline row would get: the generated expression, fed the
+    full MinIO text instead of the (NULL) inline column."""
+    db = _postgres_session()
+    row = DigitizedText(id="DT_1", normalized_content=None, normalized_content_key="k/n.md")
+
+    sync_offloaded_vector(db, row, "基于Simulink的建模")
+
+    db.flush.assert_called_once()
+    expression = _HAN.format("CAST(:body AS text)")
+    assert _executed(db) == [
+        (
+            "UPDATE digitized_texts SET normalized_offloaded_tsv = "
+            f"to_tsvector('simple', {expression}) WHERE id = :id",
+            {"body": "基于Simulink的建模", "id": "DT_1"},
+        )
+    ]
+
+
+def test_inline_text_clears_the_offloaded_vector():
+    """Inline text is what readers get and the generated column indexes it."""
+    db = _postgres_session()
+    row = Translation(id="TR_1", translated_content="bản dịch", translated_content_key="k")
+
+    sync_offloaded_vector(db, row)
+
+    assert _executed(db) == [
+        ("UPDATE translations SET translated_offloaded_tsv = NULL WHERE id = :id", {"id": "TR_1"})
+    ]
+
+
+def test_a_write_that_left_the_offloaded_text_alone_keeps_its_vector():
+    db = _postgres_session()
+    row = Translation(id="TR_1", translated_content=None, translated_content_key="k")
+
+    sync_offloaded_vector(db, row)
+
+    db.execute.assert_not_called()
+
+
+def test_offloaded_vector_is_a_noop_off_postgres():
+    db = MagicMock()
+    db.get_bind.return_value.dialect.name = "sqlite"
+    row = DigitizedText(id="DT_1", normalized_content=None, normalized_content_key="k")
+
+    sync_offloaded_vector(db, row, "text")
+
+    db.execute.assert_not_called()
+    db.flush.assert_not_called()

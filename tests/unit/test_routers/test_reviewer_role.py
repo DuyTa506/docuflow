@@ -254,7 +254,8 @@ class TestSetRole:
                 "role": role,
             },
         )
-        assert resp.status_code == 422
+        # Refused without an admin token (an admin caller may create these).
+        assert resp.status_code == 403
 
 
 class TestAdminUpdateUser:
@@ -268,7 +269,31 @@ class TestAdminUpdateUser:
         assert resp.status_code == 200
         call = auth.admin_update_user.call_args
         assert call.args[1] == "USR_010"
-        assert call.kwargs == {"full_name": "Nguyễn Văn A", "email": "a@x.vn", "group": "LIBRARY"}
+        assert call.kwargs == {
+            "full_name": "Nguyễn Văn A",
+            "email": "a@x.vn",
+            "group": "LIBRARY",
+            "role": None,
+            "requesting_user_id": call.kwargs["requesting_user_id"],
+        }
+
+    def test_role_in_the_edit_reaches_the_service(self, admin_client):
+        """The edit form sends role with the group; dropping it silently was the bug."""
+        with patch("serving.routers.auth_router._auth") as auth:
+            auth.admin_update_user.return_value = _make_user(
+                uid="USR_010", group="LIBRARY", role="REVIEWER"
+            )
+            resp = admin_client.patch(
+                "/api/v2/auth/users/USR_010", json={"group": "LIBRARY", "role": "REVIEWER"}
+            )
+        assert resp.status_code == 200
+        kwargs = auth.admin_update_user.call_args.kwargs
+        assert (kwargs["group"], kwargs["role"]) == ("LIBRARY", "REVIEWER")
+        assert kwargs["requesting_user_id"]
+
+    def test_bad_role_is_422(self, admin_client):
+        resp = admin_client.patch("/api/v2/auth/users/USR_010", json={"role": "BOSS"})
+        assert resp.status_code == 422
 
     def test_refusal_is_400(self, admin_client):
         with patch("serving.routers.auth_router._auth") as auth:
@@ -292,6 +317,48 @@ class TestAdminUpdateUser:
 
     def test_reviewer_cannot_edit_others(self, reviewer_client):
         resp = reviewer_client.patch("/api/v2/auth/users/USR_010", json={"full_name": "x"})
+        assert resp.status_code == 403
+
+
+class TestAdminCreateUser:
+    def test_admin_creates_a_reviewer(self, admin_client):
+        with patch("serving.routers.auth_router._auth") as auth:
+            auth.admin_create_user.return_value = _make_user(
+                uid="USR_011", group="LIBRARY", role="REVIEWER"
+            )
+            resp = admin_client.post(
+                "/api/v2/auth/users",
+                json={
+                    "username": "hieudinh1",
+                    "password": "matkhau123",
+                    "full_name": "Hiệu đính 1",
+                    "group": "LIBRARY",
+                    "role": "REVIEWER",
+                },
+            )
+        assert resp.status_code == 201
+        kwargs = auth.admin_create_user.call_args.kwargs
+        assert (kwargs["group"], kwargs["role"]) == ("LIBRARY", "REVIEWER")
+
+    def test_refusal_is_400(self, admin_client):
+        with patch("serving.routers.auth_router._auth") as auth:
+            auth.admin_create_user.side_effect = ValueError(
+                "Role REVIEWER requires the LIBRARY group"
+            )
+            resp = admin_client.post(
+                "/api/v2/auth/users",
+                json={"username": "abc", "password": "matkhau123", "role": "REVIEWER"},
+            )
+        assert resp.status_code == 400
+
+    def test_short_password_is_422(self, admin_client):
+        resp = admin_client.post(
+            "/api/v2/auth/users", json={"username": "abc", "password": "short"}
+        )
+        assert resp.status_code == 422
+
+    def test_member_cannot_create_users(self, client):
+        resp = client.post("/api/v2/auth/users", json={"username": "abc", "password": "matkhau123"})
         assert resp.status_code == 403
 
 

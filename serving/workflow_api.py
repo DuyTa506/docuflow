@@ -17,7 +17,12 @@ from config.settings import settings
 from data.database import init_database
 from services.pipeline.admission import AdmissionRejected, http_exception
 from serving.health import router as health_router
-from serving.security import NulByteGuard, SecurityHeadersMiddleware
+from serving.security import (
+    AuthStaleHeaderMiddleware,
+    NulByteGuard,
+    SecurityHeadersMiddleware,
+    install_access_log_redaction,
+)
 from serving.routers import (
     auth_router,
     catalog_router,
@@ -44,6 +49,7 @@ from serving.spa import mount_spa
 # root handler every app logger.info was dropped. basicConfig leaves uvicorn's
 # loggers alone and does nothing if a root handler already exists.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+install_access_log_redaction()
 
 # ── Create FastAPI app ──────────────────────────────────────────────
 
@@ -90,9 +96,12 @@ if _origins:
         allow_credentials=_origins != ["*"],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=CORS_ALLOW_HEADERS,
+        # A cross-origin FE can only read this header if it is exposed.
+        expose_headers=["X-Auth-Stale"],
     )
 
 workflow_app.add_middleware(NulByteGuard)
+workflow_app.add_middleware(AuthStaleHeaderMiddleware)
 # Added last, so it is outermost: it also stamps CORS preflights and error pages.
 workflow_app.add_middleware(SecurityHeadersMiddleware)
 

@@ -53,6 +53,9 @@ services:
       POSTGRES_PWD: ${POSTGRES_PASSWORD:-docuflow}
       POSTGRES_SEEDS: postgres
       DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/docuflow.yaml
+      # Workflow history kept 7 days (image default 24h). Applies only when auto-setup
+      # creates the namespace; an existing one: temporal operator namespace update.
+      DEFAULT_NAMESPACE_RETENTION: 168h
     volumes:
       - ./deploy/temporal-dynamicconfig.yaml:/etc/temporal/config/dynamicconfig/docuflow.yaml:ro
     ports:

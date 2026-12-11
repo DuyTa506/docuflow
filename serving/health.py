@@ -134,7 +134,9 @@ async def health_ready():
 
 
 @router.get("/health/capacity", dependencies=[Depends(require_role("ADMIN"))])
-async def health_capacity():
+def health_capacity():
+    # Plain def: FastAPI threads it, so the nvidia-smi subprocess and the
+    # admission query never block the event loop.
     from data.database import get_db_manager
     from services.gpu_lease import gpu_snapshot, lease_status
     from services.pipeline.admission import admission_snapshot

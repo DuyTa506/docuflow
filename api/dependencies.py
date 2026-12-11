@@ -39,7 +39,30 @@ def get_db() -> Generator:
 # ── Authentication dependencies ─────────────────────────────────────
 
 
+def get_optional_admin(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """The caller if they hold a valid token of an ACTIVE ADMIN, else None.
+
+    For endpoints open to everyone that do more for an admin (``/auth/register``):
+    a missing, bad or non-admin token is simply anonymous, never an error.
+    """
+    from services.auth_service import AuthService
+
+    if not token:
+        return None
+    payload = AuthService().decode_token(token)
+    if not payload or not payload.get("sub"):
+        return None
+    user = db.query(User).filter(User.id == payload["sub"]).first()
+    if user is None or user.status != "ACTIVE" or user.role != "ADMIN":
+        return None
+    return user
+
+
 def get_current_user(
+    request: Request,
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
@@ -48,6 +71,10 @@ def get_current_user(
 
     Plain ``def``: FastAPI runs it in the threadpool, so the users-table lookup
     on every request never blocks the event loop.
+
+    When the token's role/group claim no longer matches the DB (an admin changed
+    it), ``request.state.auth_stale`` is set; ``AuthStaleHeaderMiddleware`` turns
+    that into ``X-Auth-Stale: 1`` so the FE knows to call ``POST /auth/refresh``.
 
     Raises 401 if token is missing / invalid / user not found.
     """
@@ -88,6 +115,9 @@ def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account is {user.status}",
         )
+
+    if payload.get("role") != user.role or payload.get("group") != user.group:
+        request.state.auth_stale = True
 
     return user
 

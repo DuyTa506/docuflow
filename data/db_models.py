@@ -339,6 +339,9 @@ class Translation(Base):
     translation_mode = Column(
         String, nullable=True
     )  # docx_inplace | pdf_overlay | block_based | element_based | tree | flat
+    # Units that fell back to their source text: {"count": n, "samples": [{"reason", "text"}]}
+    # (at most 20 samples); NULL when none did.
+    degraded_units = Column(JSON, nullable=True)
     status = Column(String, nullable=False, default="PENDING")
     # Unified job statuses: PENDING, IN_PROGRESS, COMPLETED, FAILED
     created_at = Column(DateTime, default=datetime.utcnow)

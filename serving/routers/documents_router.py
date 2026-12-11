@@ -396,13 +396,25 @@ def get_document_text(
     user: User = Depends(get_current_user),
 ):
     """Get OCR and/or normalized text for a document (own docs only; admin can access all)."""
+    from datetime import datetime
+
     from utils.content_storage import read_text_field
-    from utils.preview_text import page_range, preview_flat_text, preview_from_page_markdown
+    from utils.preview_cache import preview_cache
+    from utils.preview_text import (
+        PreviewSource,
+        page_range,
+        preview_flat_text,
+        preview_from_page_markdown,
+    )
     from utils.text_assembly import assemble_ocr_from_pages
 
-    get_authorized_document(document_id, user, db)
+    doc = get_authorized_document(document_id, user, db)
     repo = DocumentRepository(db)
-    dt = repo.get_digitized_text(document_id)
+    if preview_pages:
+        # A page window reads the text blobs only on a preview-cache miss.
+        dt = repo.get_digitized_text(document_id, load_blobs=False)
+    else:
+        dt = repo.get_digitized_text(document_id)
     if not dt:
         return DocumentTextResponse(document_id=document_id)
 
@@ -443,20 +455,36 @@ def get_document_text(
             )
             truncated = truncated or ocr_trunc
 
-    full_normalized = (
-        read_text_field(
+    def read_normalized() -> str:
+        return read_text_field(
             inline=dt.normalized_content,
             key=dt.normalized_content_key,
         )
-        or ocr_content
-    )
+
+    if preview_pages:
+        # An offloaded text is rewritten under the same key on re-OCR, leaving
+        # this row untouched; the document's updated_at still moves then.
+        version = (
+            (dt.updated_at, dt.normalized_content_key, doc.updated_at)
+            if isinstance(dt.updated_at, datetime)
+            else None
+        )
+        normalized = preview_cache.get_or_load(
+            ("normalized", dt.id), version, lambda: PreviewSource.from_text(read_normalized())
+        )
+        full_normalized = normalized.text or ocr_content
+    else:
+        full_normalized = read_normalized() or ocr_content
 
     if past_end:
         normalized_content = ""
     elif preview_pages:
-        normalized_content, norm_trunc = preview_flat_text(
-            full_normalized, preview_pages, page_from=page_from
-        )
+        if normalized.text:
+            normalized_content, norm_trunc = normalized.window(preview_pages, page_from)
+        else:
+            normalized_content, norm_trunc = preview_flat_text(
+                full_normalized, preview_pages, page_from=page_from
+            )
         truncated = truncated or norm_trunc
     else:
         normalized_content = full_normalized

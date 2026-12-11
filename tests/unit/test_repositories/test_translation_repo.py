@@ -1,6 +1,6 @@
 """Unit tests for translation list deduplication."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from data.repositories.translation_repo import TranslationRepository
 
@@ -30,3 +30,16 @@ class TestTranslationRepositoryList:
         assert len(result) == 2
         langs = {t.target_language for t in result}
         assert langs == {"vi", "en"}
+
+
+class TestTranslationRepositoryUpdate:
+    def test_override_resyncs_the_offloaded_search_vector(self):
+        db = MagicMock()
+        row = _row("T1", "vi", "COMPLETED")
+        db.query.return_value.filter.return_value.first.return_value = row
+
+        with patch("data.repositories.translation_repo.sync_offloaded_vector") as sync:
+            TranslationRepository(db).update("T1", "DOC_001", "bản sửa")
+
+        assert row.translated_content == "bản sửa"
+        sync.assert_called_once_with(db, row)
