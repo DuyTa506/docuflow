@@ -105,6 +105,7 @@ Renderer details (tables, images, inline math): `utils/markdown_docx.py`.
 - **MinIO:** originals, page/crop images, large blobs via `*_key` columns
 - **Local:** `UPLOAD_DIR/<doc_id>/` via `services/storage_service.py`
 - **HDD archive:** a document untouched for `CACHE_ARCHIVE_DAYS` has everything but text/tree (original, pages, crops, export_bg, exports, translation files) moved to `CACHE_ARCHIVE_DIR/<doc>.tar.gz` nightly (`scripts/archive_cache.py`, `docuflow-cache-archive.timer` 03:30). `ObjectStorage` restores the whole document on a read miss and before a delete (`services/cache_archive.py`) — always go through `ObjectStorage`, never the MinIO client directly
+- **NVMe guard:** `deploy/disk-guard.sh` (`docuflow-disk-guard.timer`, hourly) does nothing above `DISK_GUARD_MIN_FREE_GB` (30) free on `/`; below it, it deletes day-old leaked `/tmp/tmp*`, archives documents idle `DISK_GUARD_ARCHIVE_DAYS` (3) and prunes uv/conda/docker build caches, then warns in the journal if still low
 
 Helpers: `utils/storage_keys.py`, `utils/content_storage.py`, `utils/text_assembly.py`, `utils/tree_payload.py`. Migrations: `scripts/migrate_*.py`, `alembic upgrade head`.
 
