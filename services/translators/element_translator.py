@@ -7,6 +7,7 @@ from typing import Awaitable, Callable, List, Optional
 from config.settings import settings
 from core.pageindex.enrichment.translator import StructuredTranslator
 from services.translators._parallel import ProgressCallback, run_parallel
+from services.translators.caption_label import localize_caption_labels
 from services.translators.figure_text import FIGURE_LABELS
 from utils.markdown_docx import _IMAGE_LABELS as _CAPTIONED_LABELS
 from utils.markdown_docx import _IMG_PLACEHOLDER_RE
@@ -38,6 +39,8 @@ class ElementTranslator:
             on_progress=on_progress,
             progress_label="Phần tử",
         )
+        if self.translator.target_lang == "vi":
+            localize_caption_labels(flat)
         return {
             "translation_mode": "element_based",
             "translated_elements": flat,
