@@ -45,6 +45,90 @@ class TestRegister:
         assert resp.status_code == 400
 
 
+class TestRegisterByAdmin:
+    """The user manager creates accounts through /register: an admin caller gets
+    an ACTIVE account with the requested role; anyone else stays MEMBER + pending."""
+
+    BODY = {"username": "rev1", "password": "pass12345", "group": "LIBRARY"}
+
+    def _as(self, user):
+        from api.dependencies import get_optional_admin
+        from serving.workflow_api import app
+
+        app.dependency_overrides[get_optional_admin] = lambda: user
+
+    def test_admin_creates_an_active_reviewer(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.return_value = _user(role="REVIEWER")
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "REVIEWER"})
+        assert resp.status_code == 201
+        kwargs = mock_auth.admin_create_user.call_args.kwargs
+        assert (kwargs["group"], kwargs["role"]) == ("LIBRARY", "REVIEWER")
+        mock_auth.register_user.assert_not_called()
+
+    def test_admin_created_member_skips_approval_too(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.return_value = _user()
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "MEMBER"})
+        assert resp.status_code == 201
+        mock_auth.admin_create_user.assert_called_once()
+        mock_auth.register_user.assert_not_called()
+
+    def test_admin_refusal_is_400(self, client, admin_user):
+        self._as(admin_user)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.admin_create_user.side_effect = ValueError(
+                "Role REVIEWER requires the LIBRARY group"
+            )
+            resp = client.post(
+                "/api/v2/auth/register",
+                json={**self.BODY, "group": "TEACHER", "role": "REVIEWER"},
+            )
+        assert resp.status_code == 400
+
+    def test_anonymous_cannot_ask_for_reviewer(self, client):
+        self._as(None)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            resp = client.post("/api/v2/auth/register", json={**self.BODY, "role": "REVIEWER"})
+        assert resp.status_code == 403
+        mock_auth.register_user.assert_not_called()
+        mock_auth.admin_create_user.assert_not_called()
+
+    def test_anonymous_member_still_self_registers(self, client):
+        self._as(None)
+        with patch("serving.routers.auth_router._auth") as mock_auth:
+            mock_auth.register_user.return_value = _user(status="PENDING_APPROVAL")
+            resp = client.post("/api/v2/auth/register", json=self.BODY)
+        assert resp.status_code == 201
+        mock_auth.register_user.assert_called_once()
+        mock_auth.admin_create_user.assert_not_called()
+
+
+class TestOptionalAdmin:
+    def _call(self, token, user):
+        from api.dependencies import get_optional_admin
+
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = user
+        with patch("services.auth_service.AuthService.decode_token", return_value={"sub": "U"}):
+            return get_optional_admin(token=token, db=db)
+
+    def test_no_token_is_anonymous(self):
+        assert self._call(None, _user(role="ADMIN")) is None
+
+    def test_member_token_is_anonymous(self):
+        assert self._call("t", _user(role="MEMBER")) is None
+
+    def test_inactive_admin_is_anonymous(self):
+        assert self._call("t", _user(role="ADMIN", status="DISABLED")) is None
+
+    def test_active_admin_is_returned(self):
+        admin = _user(role="ADMIN")
+        assert self._call("t", admin) is admin
+
+
 class TestLogin:
     def test_success_returns_token(self, client):
         with patch("serving.routers.auth_router._auth") as mock_auth:

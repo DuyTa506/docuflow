@@ -53,3 +53,72 @@ def test_unknown_group_is_refused(db):
 def test_unknown_user(db):
     with pytest.raises(ValueError, match="not found"):
         AuthService().admin_update_user(db, "USR_NOPE", full_name="x")
+
+
+# ── Role in the same edit: group and role are checked together ───────────
+
+
+def test_teacher_member_becomes_library_reviewer_in_one_edit(db):
+    user = AuthService().admin_update_user(db, "USR_AU_TEA", group="LIBRARY", role="REVIEWER")
+    assert (user.group, user.role) == ("LIBRARY", "REVIEWER")
+
+
+def test_reviewer_moves_to_teacher_when_demoted_in_the_same_edit(db):
+    user = AuthService().admin_update_user(db, "USR_AU_REV", group="TEACHER", role="MEMBER")
+    assert (user.group, user.role) == ("TEACHER", "MEMBER")
+
+
+def test_teacher_cannot_be_made_reviewer(db):
+    with pytest.raises(ValueError, match="REVIEWER"):
+        AuthService().admin_update_user(db, "USR_AU_TEA", role="REVIEWER")
+    assert db.get(User, "USR_AU_TEA").role == "MEMBER"
+
+
+def test_unknown_role_is_refused(db):
+    with pytest.raises(ValueError, match="role"):
+        AuthService().admin_update_user(db, "USR_AU_LIB", role="BOSS")
+
+
+def test_admin_cannot_change_own_role(db):
+    with pytest.raises(ValueError, match="own role"):
+        AuthService().admin_update_user(
+            db, "USR_AU_LIB", role="ADMIN", requesting_user_id="USR_AU_LIB"
+        )
+
+
+def test_same_role_on_self_is_not_a_change(db):
+    user = AuthService().admin_update_user(
+        db, "USR_AU_LIB", full_name="Tôi", role="MEMBER", requesting_user_id="USR_AU_LIB"
+    )
+    assert user.full_name == "Tôi"
+
+
+# ── Admin creates an account directly ───────────────────────────────────
+
+
+def test_admin_creates_an_active_library_reviewer(db):
+    from data.id_generator import IdGenerator
+
+    IdGenerator.seed_sequences(db)
+    user = AuthService().admin_create_user(
+        db, username="new_rev", password="matkhau123", group="LIBRARY", role="REVIEWER"
+    )
+    assert (user.group, user.role, user.status) == ("LIBRARY", "REVIEWER", "ACTIVE")
+    assert user.password_hash != "matkhau123"
+
+
+def test_admin_cannot_create_a_teacher_reviewer(db):
+    with pytest.raises(ValueError, match="REVIEWER"):
+        AuthService().admin_create_user(
+            db, username="bad_rev", password="matkhau123", group="TEACHER", role="REVIEWER"
+        )
+    assert db.query(User).filter(User.username == "bad_rev").first() is None
+
+
+def test_admin_create_refuses_a_taken_username_or_email(db):
+    with pytest.raises(ValueError, match="already"):
+        AuthService().admin_create_user(db, username="usr_au_lib", password="matkhau123")
+    with pytest.raises(ValueError, match="already"):
+        AuthService().admin_create_user(
+            db, username="fresh", password="matkhau123", email="tea@x.vn"
+        )

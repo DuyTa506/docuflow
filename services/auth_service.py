@@ -241,17 +241,26 @@ class AuthService:
         full_name: Optional[str] = None,
         email: Optional[str] = None,
         group: Optional[str] = None,
+        role: Optional[str] = None,
+        requesting_user_id: Optional[str] = None,
     ) -> User:
-        """Edit another user's full name, email or group (admin operation).
+        """Edit another user's full name, email, group or role (admin operation).
 
-        A REVIEWER must stay in the LIBRARY group; change their role first.
+        Group and role are checked as the pair they end up as, so TEACHER/MEMBER
+        → LIBRARY/REVIEWER (or back) is one edit. REVIEWER exists only in LIBRARY.
         """
         if group is not None and group not in ("TEACHER", "LIBRARY"):
             raise ValueError(f"Invalid group '{group}'. Allowed values: TEACHER, LIBRARY")
+        if role is not None and role not in ROLES:
+            raise ValueError(f"Invalid role '{role}'. Allowed values: {', '.join(ROLES)}")
         user = db.query(User).filter(User.id == user_id).first()
         if user is None:
             raise ValueError("User not found")
-        if group is not None and group != user.group and user.role == REVIEWER:
+        if role is not None and role != user.role and user_id == requesting_user_id:
+            raise ValueError("Cannot change your own role")
+        final_group = group if group is not None else user.group
+        final_role = role if role is not None else user.role
+        if final_role == REVIEWER and final_group != REVIEWED_GROUP:
             raise ValueError(f"Role {REVIEWER} requires the {REVIEWED_GROUP} group")
         if email is not None and email != user.email:
             conflict = db.query(User).filter(User.email == email, User.id != user_id).first()
@@ -262,6 +271,49 @@ class AuthService:
             user.full_name = full_name
         if group is not None:
             user.group = group
+        if role is not None:
+            user.role = role
+        db.commit()
+        db.refresh(user)
+        return user
+
+    def admin_create_user(
+        self,
+        db: Session,
+        *,
+        username: str,
+        password: str,
+        full_name: Optional[str] = None,
+        email: Optional[str] = None,
+        group: str = "TEACHER",
+        role: str = "MEMBER",
+    ) -> User:
+        """Create an ACTIVE account with any valid group/role pair (admin operation).
+
+        Unlike self-registration it needs no approval and may grant REVIEWER
+        (LIBRARY only) or ADMIN.
+        """
+        if group not in ("TEACHER", "LIBRARY"):
+            raise ValueError(f"Invalid group '{group}'. Allowed values: TEACHER, LIBRARY")
+        if role not in ROLES:
+            raise ValueError(f"Invalid role '{role}'. Allowed values: {', '.join(ROLES)}")
+        if role == REVIEWER and group != REVIEWED_GROUP:
+            raise ValueError(f"Role {REVIEWER} requires the {REVIEWED_GROUP} group")
+        if db.query(User).filter(User.username == username).first():
+            raise ValueError(f"Username '{username}' already taken")
+        if email and db.query(User).filter(User.email == email).first():
+            raise ValueError(f"Email '{email}' is already in use")
+        user = User(
+            id=IdGenerator.next_id(db, "users"),
+            username=username,
+            password_hash=self.hash_password(password),
+            full_name=full_name,
+            email=email,
+            group=group,
+            role=role,
+            status="ACTIVE",
+        )
+        db.add(user)
         db.commit()
         db.refresh(user)
         return user

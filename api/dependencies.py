@@ -39,6 +39,28 @@ def get_db() -> Generator:
 # ── Authentication dependencies ─────────────────────────────────────
 
 
+def get_optional_admin(
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Optional[User]:
+    """The caller if they hold a valid token of an ACTIVE ADMIN, else None.
+
+    For endpoints open to everyone that do more for an admin (``/auth/register``):
+    a missing, bad or non-admin token is simply anonymous, never an error.
+    """
+    from services.auth_service import AuthService
+
+    if not token:
+        return None
+    payload = AuthService().decode_token(token)
+    if not payload or not payload.get("sub"):
+        return None
+    user = db.query(User).filter(User.id == payload["sub"]).first()
+    if user is None or user.status != "ACTIVE" or user.role != "ADMIN":
+        return None
+    return user
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),

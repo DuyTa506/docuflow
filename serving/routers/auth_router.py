@@ -17,8 +17,9 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from api.dependencies import get_current_user, get_db, require_role
+from api.dependencies import get_current_user, get_db, get_optional_admin, require_role
 from api.schemas import (
+    AdminCreateUserRequest,
     AdminUpdateUserRequest,
     ChangePasswordRequest,
     LoginRequest,
@@ -29,8 +30,8 @@ from api.schemas import (
     UserResponse,
 )
 from data.db_models import User
-from serving.security import login_limiter
 from services.auth_service import AuthService
+from serving.security import login_limiter
 
 router = APIRouter(prefix="/api/v2/auth", tags=["auth"])
 
@@ -54,9 +55,34 @@ def _to_user_response(user: User) -> UserResponse:
 
 
 @router.post("/register", response_model=UserResponse, status_code=201)
-def register(body: RegisterRequest, db: Session = Depends(get_db)):
-    """Register a new user. Accounts start PENDING_APPROVAL until an admin activates them."""
+def register(
+    body: RegisterRequest,
+    db: Session = Depends(get_db),
+    admin: Optional[User] = Depends(get_optional_admin),
+):
+    """Register a new user.
+
+    Anonymous: MEMBER only, PENDING_APPROVAL until an admin activates it.
+    Called by a signed-in ADMIN (the user manager's "create" form): the account
+    is ACTIVE at once with the requested group/role (REVIEWER needs LIBRARY).
+    """
     try:
+        if admin is not None:
+            user = _auth.admin_create_user(
+                db,
+                username=body.username,
+                password=body.password,
+                full_name=body.full_name,
+                email=body.email,
+                group=body.group,
+                role=body.role,
+            )
+            return _to_user_response(user)
+        if body.role != "MEMBER":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only an admin can create REVIEWER or ADMIN accounts",
+            )
         user = _auth.register_user(
             db,
             username=body.username,
@@ -207,6 +233,35 @@ def set_user_role(
     return _to_user_response(user)
 
 
+# ── Create a user (ADMIN) ───────────────────────────────────────────
+
+
+@router.post("/users", response_model=UserResponse, status_code=201)
+def admin_create_user(
+    body: AdminCreateUserRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_role("ADMIN")),
+):
+    """Create an ACTIVE account with its group and role (ADMIN only).
+
+    Self-registration only makes pending MEMBER accounts; this is how an admin
+    adds a reviewer (LIBRARY/REVIEWER) or another admin directly.
+    """
+    try:
+        user = _auth.admin_create_user(
+            db,
+            username=body.username,
+            password=body.password,
+            full_name=body.full_name,
+            email=body.email,
+            group=body.group,
+            role=body.role,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return _to_user_response(user)
+
+
 # ── Edit another user (ADMIN) ───────────────────────────────────────
 
 
@@ -215,12 +270,22 @@ def admin_update_user(
     user_id: str,
     body: AdminUpdateUserRequest,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_role("ADMIN")),
+    admin: User = Depends(require_role("ADMIN")),
 ):
-    """Edit a user's full name, email or group (ADMIN only). Role: PUT .../role."""
+    """Edit a user's full name, email, group or role (ADMIN only).
+
+    Group and role are checked as the resulting pair: TEACHER/MEMBER →
+    LIBRARY/REVIEWER is one call. An admin cannot change their own role.
+    """
     try:
         user = _auth.admin_update_user(
-            db, user_id, full_name=body.full_name, email=body.email, group=body.group
+            db,
+            user_id,
+            full_name=body.full_name,
+            email=body.email,
+            group=body.group,
+            role=body.role,
+            requesting_user_id=admin.id,
         )
     except ValueError as exc:
         msg = str(exc)
