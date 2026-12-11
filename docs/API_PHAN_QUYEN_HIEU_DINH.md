@@ -71,8 +71,26 @@ POST /api/v2/auth/users
 
 Người dùng tự sửa thông tin của mình vẫn dùng `PATCH /api/v2/auth/me` (`full_name`, `email`).
 
-Claim `role` trong JWT giữ giá trị cũ đến khi người dùng đăng nhập lại; API đọc quyền từ CSDL
-ở mỗi request.
+### Làm mới quyền sau khi admin đổi
+
+API luôn đọc quyền từ CSDL ở mỗi request, nhưng claim `role` / `group` trong JWT mà FE dùng để
+dựng menu và nút giữ giá trị cũ. Không cần đăng nhập lại:
+
+- Mọi response của request có token mà `role` hoặc `group` trong token khác CSDL đều có header
+  `X-Auth-Stale: 1` (kể cả response lỗi như 403). Token khớp thì không có header này.
+- Thấy header đó, FE gọi:
+
+```
+POST /api/v2/auth/refresh
+Authorization: Bearer <token hiện tại>      (không có body)
+→ 200 {"access_token": "...", "token_type": "bearer"}   (giống /auth/login)
+→ 401 thiếu token, token sai hoặc hết hạn
+→ 403 tài khoản không ở trạng thái ACTIVE
+```
+
+Token mới mang `role` / `group` hiện tại trong CSDL và **giữ nguyên thời hạn của token cũ** (làm
+mới chỉ cập nhật quyền, không kéo dài phiên đăng nhập). FE thay
+token cũ bằng token này rồi dựng lại menu theo claim mới. `/auth/login` không đổi.
 
 ## 2. Ai thấy tài liệu nào
 

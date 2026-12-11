@@ -62,6 +62,7 @@ def get_optional_admin(
 
 
 def get_current_user(
+    request: Request,
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ) -> User:
@@ -70,6 +71,10 @@ def get_current_user(
 
     Plain ``def``: FastAPI runs it in the threadpool, so the users-table lookup
     on every request never blocks the event loop.
+
+    When the token's role/group claim no longer matches the DB (an admin changed
+    it), ``request.state.auth_stale`` is set; ``AuthStaleHeaderMiddleware`` turns
+    that into ``X-Auth-Stale: 1`` so the FE knows to call ``POST /auth/refresh``.
 
     Raises 401 if token is missing / invalid / user not found.
     """
@@ -110,6 +115,9 @@ def get_current_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Account is {user.status}",
         )
+
+    if payload.get("role") != user.role or payload.get("group") != user.group:
+        request.state.auth_stale = True
 
     return user
 

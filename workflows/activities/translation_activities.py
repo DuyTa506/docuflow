@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from temporalio import activity
+from temporalio.exceptions import ApplicationError, ApplicationErrorCategory
 
 from data.database import get_db_manager
 from workflows.activities._common import _with_heartbeat
@@ -45,7 +46,7 @@ async def ensure_extracted_translation_activity(inp: TranslationRunInput) -> Non
 
     try:
         await ensure_extracted(inp.document_id)
-    except ValueError:
+    except ValueError as exc:
         with get_db_manager().session() as db:
             TaskManager.update_progress(
                 db,
@@ -61,7 +62,9 @@ async def ensure_extracted_translation_activity(inp: TranslationRunInput) -> Non
                     "target_language": inp.target_language,
                 },
             )
-        raise
+        # BENIGN: still retryable (the poll loop), but temporalio logs it at DEBUG
+        # instead of a WARNING with a traceback on every poll.
+        raise ApplicationError(str(exc), category=ApplicationErrorCategory.BENIGN) from exc
 
 
 @activity.defn(name="run_translation")

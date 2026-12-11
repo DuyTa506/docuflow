@@ -5,6 +5,8 @@ Handles CRUD operations for documents, pages, layout elements, and tree indices.
 """
 
 import base64
+import threading
+import time
 from io import BytesIO
 from typing import Dict, List, Optional
 
@@ -23,6 +25,22 @@ def _strip_nul(text):
     return text.replace("\x00", "") if isinstance(text, str) else text
 
 
+# A page loop re-checks that its Document row still exists at most this often.
+# Only "present" is cached: "gone" always comes from a fresh query, so a live job
+# is never stopped by a stale answer.
+DOCUMENT_EXISTS_TTL_S = 5.0
+_doc_confirmed_at: dict[str, float] = {}
+_doc_confirmed_lock = threading.Lock()
+
+
+class DocumentGoneError(RuntimeError):
+    """The Document row was deleted while its pages were still being written."""
+
+    def __init__(self, document_id: str):
+        super().__init__(f"Document {document_id} was deleted; stopping page writes")
+        self.document_id = document_id
+
+
 class DocumentStorageService:
     """Service for storing and retrieving OCR documents."""
 
@@ -35,6 +53,22 @@ class DocumentStorageService:
         """
         self.session = session
         self._storage = get_object_storage()
+
+    def _ensure_document_exists(self, document_id: str) -> None:
+        """Raise DocumentGoneError before any page write for a deleted document."""
+        now = time.monotonic()
+        with _doc_confirmed_lock:
+            confirmed = _doc_confirmed_at.get(document_id)
+        if confirmed is not None and now - confirmed < DOCUMENT_EXISTS_TTL_S:
+            return
+        found = self.session.query(Document.id).filter(Document.id == document_id).scalar()
+        with _doc_confirmed_lock:
+            if found is None:
+                _doc_confirmed_at.pop(document_id, None)
+            else:
+                _doc_confirmed_at[document_id] = now
+        if found is None:
+            raise DocumentGoneError(document_id)
 
     def _upload_page_image(
         self,
@@ -115,6 +149,7 @@ class DocumentStorageService:
         Returns:
             Created or updated Page object
         """
+        self._ensure_document_exists(document_id)
         # Decode image to get dimensions and upload to MinIO
         img_width, img_height = None, None
         image_key = None
@@ -425,6 +460,7 @@ class DocumentStorageService:
         Returns:
             Created or updated Page object.
         """
+        self._ensure_document_exists(document_id)
         image_key = None
         if page_image_b64:
             _, image_key = self._upload_page_image(document_id, page_number, page_image_b64)

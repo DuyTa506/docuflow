@@ -3,6 +3,7 @@ Authentication & user management endpoints.
 
 POST  /api/v2/auth/register
 POST  /api/v2/auth/login
+POST  /api/v2/auth/refresh          — new token with the current DB role/group
 GET   /api/v2/auth/me
 PATCH /api/v2/auth/me
 PUT   /api/v2/auth/me/password
@@ -12,12 +13,20 @@ PUT   /api/v2/auth/users/{user_id}/role — set MEMBER / REVIEWER / ADMIN (ADMIN
 DELETE /api/v2/auth/users/{user_id}    — delete user (ADMIN)
 """
 
+import time
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from api.dependencies import get_current_user, get_db, get_optional_admin, require_role
+from api.dependencies import (
+    get_current_user,
+    get_db,
+    get_optional_admin,
+    oauth2_scheme,
+    require_role,
+)
 from api.schemas import (
     AdminCreateUserRequest,
     AdminUpdateUserRequest,
@@ -126,6 +135,31 @@ def login(request: Request, body: LoginRequest, db: Session = Depends(get_db)):
             detail=f"Account is {user.status}",
         )
     token = _auth.create_access_token({"sub": user.id, "role": user.role, "group": user.group})
+    return TokenResponse(access_token=token)
+
+
+# ── Refresh ─────────────────────────────────────────────────────────
+
+
+@router.post("/refresh", response_model=TokenResponse)
+def refresh(
+    user: User = Depends(get_current_user),
+    current: Optional[str] = Depends(oauth2_scheme),
+):
+    """Issue a new token carrying the role and group currently in the DB.
+
+    Needs a valid token of an ACTIVE user. Call it when a response carries
+    ``X-Auth-Stale: 1`` (an admin changed the role/group), instead of logging in again.
+    The new token keeps the old one's expiry: refresh updates claims, it does not
+    extend the session.
+    """
+    expires_delta = None
+    claims = _auth.decode_token(current) if current else None
+    if claims and claims.get("exp"):
+        expires_delta = timedelta(seconds=max(0, int(claims["exp"]) - int(time.time())))
+    token = _auth.create_access_token(
+        {"sub": user.id, "role": user.role, "group": user.group}, expires_delta=expires_delta
+    )
     return TokenResponse(access_token=token)
 
 
