@@ -215,6 +215,60 @@ class TestTheLoopStaysFree:
         assert len(ticks) >= 3
 
 
+class TestWindowsOverlap:
+    """Docling (CPU) converts the next window while the previous window's
+    formula OCR (GPU) and saves run. Serialised, every window waited for its
+    formula requests with the CPU idle: on DOC_015 that was 17 s of 31 s."""
+
+    @pytest.mark.asyncio
+    async def test_next_window_converts_while_formulas_are_recognised(self):
+        extractor = FakeExtractor("/tmp/x.pdf")
+
+        class WaitsForNextWindow:
+            async def enrich_page(self, elements, page_num, page_w, page_h):
+                if page_num <= 10:
+                    for _ in range(200):
+                        if (11, 20) in extractor.ranges:
+                            break
+                        await asyncio.sleep(0.005)
+                    else:
+                        raise AssertionError("window 2 waited for window 1's formula OCR")
+                return list(elements)
+
+        saved: list[int] = []
+        await DocumentService()._extract_text_pages(
+            file_path="/tmp/x.pdf",
+            pages=list(range(1, 26)),
+            extractor=extractor,
+            save_page=lambda page_number, **kw: saved.append(page_number),
+            on_page_done=lambda: None,
+            formula_enricher=WaitsForNextWindow(),
+        )
+
+        assert saved == list(range(1, 26)), "pages still persist once each, in order"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_save_stops_the_next_windows(self):
+        """A save error (document deleted mid-run) must surface, not be
+        swallowed by the window running ahead of it."""
+        extractor = FakeExtractor("/tmp/x.pdf")
+
+        def save(page_number, **kw):
+            if page_number == 3:
+                raise RuntimeError("document gone")
+
+        with pytest.raises(RuntimeError, match="document gone"):
+            await DocumentService()._extract_text_pages(
+                file_path="/tmp/x.pdf",
+                pages=list(range(1, 41)),
+                extractor=extractor,
+                save_page=save,
+                on_page_done=lambda: None,
+            )
+
+        assert (31, 40) not in extractor.ranges
+
+
 class TestSliceSize:
     def test_the_chunk_is_small_enough_to_show_movement(self):
         """761 pages / 10 = 76 progress steps. A chunk in the hundreds would

@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import threading
 import unicodedata
 from io import BytesIO
 from typing import Dict, List, Optional, Tuple
@@ -28,6 +29,12 @@ _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 # a run this long without a space is not a word in Latin or Cyrillic text.
 _GLUED_RUN_RE = re.compile(r"[A-Za-zÀ-ɏЀ-ӿ]{14,}")
 _LETTERS_RE = re.compile(r"[\W\d_]+")
+
+# One DocumentConverter per option set, shared by every document in the
+# process: Docling's StandardPdfPipeline is thread-safe per convert() call, and
+# a converter per document reloaded the models for each one.
+_shared_converters: dict = {}
+_shared_converters_lock = threading.Lock()
 
 
 def prov_bbox_to_top_left(bbox, page_height: float) -> dict:
@@ -208,11 +215,35 @@ class DoclingLayoutExtractor:
         self._fitz_doc = None
 
     def _build_converter(self):
-        """Build the DocumentConverter once — it caches its own pipeline, so
-        reusing the instance across page ranges keeps the models loaded."""
+        """Return the process-wide DocumentConverter for the current options —
+        it caches its own pipeline, so reusing it keeps the models loaded."""
         if self._converter is not None:
             return self._converter
 
+        from docling.document_converter import DocumentConverter
+
+        from config.settings import settings
+
+        key = (
+            DocumentConverter,
+            str(settings.docling_table_mode).lower(),
+            settings.docling_do_ocr,
+            settings.docling_table_structure,
+            settings.docling_generate_picture_images,
+            settings.docling_do_formula_enrichment,
+            settings.docling_images_scale,
+            str(settings.docling_device).lower(),
+            max(1, int(settings.docling_num_threads)),
+            settings.docling_artifacts_path,
+        )
+        with _shared_converters_lock:
+            if key not in _shared_converters:
+                _shared_converters[key] = self._new_converter()
+            self._converter = _shared_converters[key]
+        return self._converter
+
+    @staticmethod
+    def _new_converter():
         from docling.datamodel.accelerator_options import AcceleratorOptions
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import (
@@ -240,12 +271,11 @@ class DoclingLayoutExtractor:
         if settings.docling_artifacts_path:
             pipeline_opts.artifacts_path = settings.docling_artifacts_path
 
-        self._converter = DocumentConverter(
+        return DocumentConverter(
             format_options={
                 InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_opts),
             }
         )
-        return self._converter
 
     def convert(self, page_range: Optional[Tuple[int, int]] = None) -> None:
         """Convert the PDF — all of it, or one inclusive page range — and

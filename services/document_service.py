@@ -182,6 +182,19 @@ def _page_windows(pages: list[int]) -> list[list[int]]:
     return windows
 
 
+async def _run_together(*aws) -> None:
+    """Await all of *aws*; the first failure cancels the rest and is re-raised
+    unchanged (Temporal's retry decision depends on the exception type)."""
+    tasks = [asyncio.ensure_future(aw) for aw in aws]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 class DocumentService(BaseTaskService):
     """High-level document operations (upload, trigger extraction, trigger normalization)."""
 
@@ -488,8 +501,8 @@ class DocumentService(BaseTaskService):
         the task sat at PENDING 0% and read as dead.
 
         Slicing addresses each of those: `to_thread` keeps the loop free for
-        the whole conversion, every slice persists its pages before the next
-        one starts, and progress advances from the first slice on.
+        the whole conversion, every slice persists its pages while the next
+        one converts, and progress advances from the first slice on.
         """
         from utils.image_utils import render_pdf_page_to_base64
 
@@ -542,70 +555,89 @@ class DocumentService(BaseTaskService):
                 page_payloads.append(await asyncio.to_thread(_read_page))
             return page_payloads
 
-        async def _run_slices() -> None:
+        async def _convert_window(slice_pages: list[int]):
             # Hold the Docling lease only around convert + page read. Formula
             # OCR (DeepSeek/vLLM) runs after release so lease slots are not
             # blocked on GPU OCR for minutes per slice.
+            if lease_key:
+                from config.capacity import capacity_profile
+                from services.gpu_lease import RESOURCE_DOCLING, gpu_lease
+
+                async with gpu_lease(
+                    RESOURCE_DOCLING,
+                    lease_key,
+                    slots=capacity_profile().docling_slots,
+                    on_waiting=_waiting_docling,
+                ) as lease:
+                    return await _convert_and_read(slice_pages, lease.abort)
+            return await _convert_and_read(slice_pages, None)
+
+        async def _finish_window(page_payloads) -> None:
+            if formula_enricher is not None:
+                from services.extractors.formula_enricher import merge_formula_markdown
+
+                async def _enrich_page(payload):
+                    page_num, elements, page_w, page_h, page_markdown = payload
+                    enriched = await formula_enricher.enrich_page(
+                        elements,
+                        page_num,
+                        page_w,
+                        page_h,
+                    )
+                    return (
+                        page_num,
+                        enriched,
+                        page_w,
+                        page_h,
+                        merge_formula_markdown(page_markdown, elements, enriched),
+                    )
+
+                page_payloads = list(
+                    await asyncio.gather(*(_enrich_page(payload) for payload in page_payloads))
+                )
+
+            for page_num, elements, page_w, page_h, page_markdown in page_payloads:
+                # 72 DPI raster: 1 px ≈ 1 PDF point so layout bboxes align
+                # with the stored page image.
+                page_image_b64 = await asyncio.to_thread(
+                    render_pdf_page_to_base64,
+                    file_path,
+                    page_num,
+                    target_dpi=72,
+                    max_size=max(int(page_w), int(page_h), 4096),
+                )
+
+                save_page(
+                    page_num,
+                    markdown_content=page_markdown,
+                    layout_dicts=[e.to_layout_element_dict() for e in elements],
+                    image_width=int(page_w),
+                    image_height=int(page_h),
+                    page_image_b64=page_image_b64,
+                )
+                on_page_done()
+
+        # Docling (CPU) converts window k+1 while window k's formula OCR (GPU)
+        # and saves run. Windows still persist one after another, in order.
+        finishing: asyncio.Task | None = None
+        try:
             for slice_pages in _page_windows(pages):
-                if lease_key:
-                    from config.capacity import capacity_profile
-                    from services.gpu_lease import RESOURCE_DOCLING, gpu_lease
-
-                    async with gpu_lease(
-                        RESOURCE_DOCLING,
-                        lease_key,
-                        slots=capacity_profile().docling_slots,
-                        on_waiting=_waiting_docling,
-                    ) as lease:
-                        page_payloads = await _convert_and_read(slice_pages, lease.abort)
-                else:
-                    page_payloads = await _convert_and_read(slice_pages, None)
-
-                if formula_enricher is not None:
-                    from services.extractors.formula_enricher import merge_formula_markdown
-
-                    async def _enrich_page(payload):
-                        page_num, elements, page_w, page_h, page_markdown = payload
-                        enriched = await formula_enricher.enrich_page(
-                            elements,
-                            page_num,
-                            page_w,
-                            page_h,
-                        )
-                        return (
-                            page_num,
-                            enriched,
-                            page_w,
-                            page_h,
-                            merge_formula_markdown(page_markdown, elements, enriched),
-                        )
-
-                    page_payloads = list(
-                        await asyncio.gather(*(_enrich_page(payload) for payload in page_payloads))
-                    )
-
-                for page_num, elements, page_w, page_h, page_markdown in page_payloads:
-                    # 72 DPI raster: 1 px ≈ 1 PDF point so layout bboxes align
-                    # with the stored page image.
-                    page_image_b64 = await asyncio.to_thread(
-                        render_pdf_page_to_base64,
-                        file_path,
-                        page_num,
-                        target_dpi=72,
-                        max_size=max(int(page_w), int(page_h), 4096),
-                    )
-
-                    save_page(
-                        page_num,
-                        markdown_content=page_markdown,
-                        layout_dicts=[e.to_layout_element_dict() for e in elements],
-                        image_width=int(page_w),
-                        image_height=int(page_h),
-                        page_image_b64=page_image_b64,
-                    )
-                    on_page_done()
-
-        await _run_slices()
+                page_payloads = await _convert_window(slice_pages)
+                if finishing is not None:
+                    await finishing
+                finishing = asyncio.create_task(_finish_window(page_payloads))
+            if finishing is not None:
+                await finishing
+        except asyncio.CancelledError:
+            if finishing is not None:
+                finishing.cancel()
+            raise
+        except Exception:
+            # A converted window still persists: it is the checkpoint a
+            # Temporal retry resumes from.
+            if finishing is not None and not finishing.done():
+                await asyncio.gather(finishing, return_exceptions=True)
+            raise
 
     async def _run_extraction_body(
         self,
@@ -863,6 +895,7 @@ class DocumentService(BaseTaskService):
 
             # Text-layer pages: Docling layout plus bounded DeepSeek formula
             # enrichment, persisted in retry-safe page slices.
+            text_phase = None
             if pending_text_pages:
                 from services.extractors.formula_enricher import DeepSeekFormulaEnricher
 
@@ -883,7 +916,7 @@ class DocumentService(BaseTaskService):
                             image=fields.get("page_image_b64"),
                         )
 
-                await self._extract_text_pages(
+                text_phase = self._extract_text_pages(
                     file_path=file_path,
                     pages=pending_text_pages,
                     extractor=DoclingLayoutExtractor(file_path),
@@ -963,10 +996,14 @@ class DocumentService(BaseTaskService):
 
             from services.translators._parallel import run_parallel
 
-            await run_parallel(
-                scanned_pages,
-                _extract_scanned,
-                parallelism=settings.ocr_page_parallelism,
+            # Docling (CPU) and scanned-page OCR (GPU) do not compete: run both.
+            await _run_together(
+                *([text_phase] if text_phase is not None else []),
+                run_parallel(
+                    scanned_pages,
+                    _extract_scanned,
+                    parallelism=settings.ocr_page_parallelism,
+                ),
             )
 
             # Assemble from the DB in page order — uniform for fresh runs and
