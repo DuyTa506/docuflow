@@ -36,6 +36,7 @@ class TestOcrPageParallelExtraction:
                 self.client = client
                 self.file_path = file_path
                 self.page_result = None
+                self.recovered = False
                 created_instances.append(self)
 
             async def extract_page(self, page_number):
@@ -152,6 +153,7 @@ class TestDegenerateOcrPageIsSkipped:
                 self.client = client
                 self.file_path = file_path
                 self.page_result = None
+                self.recovered = False
                 created_instances.append(self)
 
             async def extract_page(self, page_number, **_kwargs):
@@ -272,6 +274,7 @@ class TestExtractionProgressLeavesRoomForPostProcessing:
         class FakeOcrExtractor:
             def __init__(self, client, file_path):
                 self.page_result = None
+                self.recovered = False
 
             async def extract_page(self, page_number, **_kwargs):
                 result = MagicMock()

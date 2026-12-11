@@ -40,6 +40,82 @@ def is_degenerate_ocr_error_event(event: dict) -> bool:
     return "degenerate" in (event.get("message") or "").lower()
 
 
+# ── Per-page quality flag (pages.ocr_quality) ───────────────────────
+
+OCR_QUALITY_OK = "ok"
+OCR_QUALITY_BLANK = "blank"
+OCR_QUALITY_EMPTY_TEXT = "empty_text"
+OCR_QUALITY_RECOVERED = "recovered"
+OCR_QUALITY_DEGENERATE = "degenerate"
+OCR_QUALITY_TEXT_LAYER = "text_layer"
+
+# A blank page may still carry a running head or a folio: at most about one
+# line of ink. Calibrated on the live set: header-only versos ≤0.45 % ink on
+# ≤1.5 % of rows; the emptiest page whose text was dropped had 1.15 % / 4.4 %.
+# A page holding a single short line (a lone part title) reads as blank too.
+BLANK_MAX_INK = 0.005
+BLANK_MAX_INKED_ROWS = 0.02
+_BLANK_SAMPLE_PX = 512
+_BLANK_MARGIN = 0.04  # scanner edges and shadows are not ink
+_INK_BELOW_PAPER = 60  # grey levels darker than the paper (median) that count as ink
+_ROW_INK = 0.01  # a row is inked when ≥1 % of its pixels are
+
+
+def is_blank_page_image(image) -> Optional[bool]:
+    """True when the page image is visually blank; None when it cannot be read.
+
+    ``image`` is JPEG/PNG bytes or their base64 text. Ink is measured against
+    the paper's own tone (the median), so a dark or textured cover is blank.
+    """
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    try:
+        data = base64.b64decode(image) if isinstance(image, str) else image
+        img = Image.open(io.BytesIO(data)).convert("L")
+        img.thumbnail((_BLANK_SAMPLE_PX, _BLANK_SAMPLE_PX))
+    except Exception as exc:
+        logger.warning("Page image unreadable for the blank check: %s", exc)
+        return None
+    px = np.asarray(img, dtype=np.int16)
+    h, w = px.shape
+    dy, dx = int(h * _BLANK_MARGIN), int(w * _BLANK_MARGIN)
+    px = px[dy : h - dy, dx : w - dx]
+    ink = px < int(np.median(px)) - _INK_BELOW_PAPER
+    inked_rows = float((ink.mean(axis=1) >= _ROW_INK).mean())
+    return bool(ink.mean() < BLANK_MAX_INK and inked_rows < BLANK_MAX_INKED_ROWS)
+
+
+def classify_page_quality(
+    markdown: Optional[str],
+    *,
+    page_type: Optional[str],
+    recovered: bool = False,
+    image=None,
+) -> Optional[str]:
+    """The page's ``ocr_quality`` flag; None when it cannot be known.
+
+    The image (bytes or base64) is only decoded for a page without text.
+    """
+    from core.constants import OCR_FAILED_PAGE_TYPE
+
+    if page_type == OCR_FAILED_PAGE_TYPE:
+        return OCR_QUALITY_DEGENERATE
+    if (markdown or "").strip():
+        if page_type == "text":
+            return OCR_QUALITY_TEXT_LAYER
+        return OCR_QUALITY_RECOVERED if recovered else OCR_QUALITY_OK
+    if image is None:
+        return None
+    blank = is_blank_page_image(image)
+    if blank is None:
+        return None
+    return OCR_QUALITY_BLANK if blank else OCR_QUALITY_EMPTY_TEXT
+
+
 _LABEL_MAP: Dict[str, tuple] = OCR_LABEL_TO_TYPE
 
 
@@ -120,6 +196,7 @@ class OcrExtractor:
         self.client = client
         self.file_path = file_path
         self.page_result = None  # set after each extract_page() call
+        self.recovered = False  # last page needed the retry or band OCR
 
     async def extract_page(
         self,
@@ -145,7 +222,9 @@ class OcrExtractor:
 
         Returns:
             List of UnifiedElement instances (conforming to BaseExtractor ABC).
+            ``self.recovered`` tells whether the retry or the bands produced it.
         """
+        self.recovered = False
         try:
             return await self._extract_page_once(page_number)
         except DegenerateOcrError:
@@ -157,18 +236,20 @@ class OcrExtractor:
                 DEGENERATE_RETRY_TEMPERATURE,
             )
             try:
-                return await self._extract_page_once(
+                elements = await self._extract_page_once(
                     page_number,
                     temperature=DEGENERATE_RETRY_TEMPERATURE,
                     max_tokens=RETRY_MAX_TOKENS,
                 )
             except DegenerateOcrError:
                 logger.warning("OCR degenerate on page %s again — OCR in bands", page_number)
-                return await self._extract_page_once(
+                elements = await self._extract_page_once(
                     page_number,
                     temperature=DEGENERATE_RETRY_TEMPERATURE,
                     tiled=True,
                 )
+            self.recovered = True
+            return elements
 
     async def _extract_page_once(
         self,

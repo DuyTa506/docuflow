@@ -239,6 +239,20 @@ ReviewStatus = Literal["PENDING", "APPROVED"]
 SyncStatus = Literal["NOT_SYNCED", "SYNCED"]
 
 
+class PageQualitySummary(BaseModel):
+    """Per-document roll-up of ``pages.ocr_quality``."""
+
+    counts: Dict[str, int] = Field(
+        default_factory=dict,
+        description="Pages per flag: ok | blank | empty_text | recovered | degenerate | "
+        "text_layer | unknown (not flagged)",
+    )
+    reocr_pages: List[int] = Field(
+        default_factory=list,
+        description="Pages worth re-OCRing: ink but no text (empty_text) or degenerate",
+    )
+
+
 class DocumentDetailResponse(BaseModel):
     id: str
     title: str
@@ -259,6 +273,7 @@ class DocumentDetailResponse(BaseModel):
     sync_status: str = "NOT_SYNCED"
     library_record_id: Optional[str] = None
     digest_length: str = Field(default="concise", description="short | concise | detailed")
+    ocr_quality: Optional[PageQualitySummary] = None
 
 
 class DocumentTextResponse(BaseModel):
@@ -479,6 +494,7 @@ class PageListItem(BaseModel):
     markdown_content: str
     image_width: Optional[int] = None
     image_height: Optional[int] = None
+    ocr_quality: Optional[str] = None
 
 
 class ElementListItem(BaseModel):

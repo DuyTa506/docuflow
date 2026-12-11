@@ -208,6 +208,9 @@ class Page(Base):
     document_id = Column(String, ForeignKey("documents.id"), nullable=False)
     page_number = Column(Integer, nullable=False)
     page_type = Column(String, nullable=True)  # text | scanned | ocr_failed
+    # ok | blank | empty_text | recovered | degenerate | text_layer; NULL = unknown
+    # (services/extractors/ocr_extractor.py classify_page_quality)
+    ocr_quality = Column(String, nullable=True)
     markdown_content = Column(Text, nullable=False)
     image_base64 = Column(Text)  # legacy; new writes use image_key + MinIO
     image_key = Column(String, nullable=True)
