@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Fill the search vector of every text that lives only in MinIO.
+"""Rebuild the search chunks of every content and translation text.
 
-A large normalized text / translation is offloaded (``*_key`` set, inline column
-NULL), so its generated tsvector column is empty and search never found it.
-Alembic 009 added ``normalized_offloaded_tsv`` / ``translated_offloaded_tsv``;
-this writes them from the full text, read through ObjectStorage (an archived
-document is restored on read). Only those columns are written.
+Alembic 011 replaced the whole-text tsvector columns, whose word positions stop
+at 16383, with ``search_chunks``: bounded, overlapping chunks of each text
+(``data/search_vectors.py``). This fills it for every normalized text and
+translation, inline or offloaded to MinIO (read through ObjectStorage, so an
+archived document is restored on read). Only ``search_chunks`` is written.
 
-Idempotent: the vector is a pure function of the text, so a re-run writes the
-same value. Dry-run by default; ``--apply`` to write.
+Idempotent: a text's chunks are replaced by a pure function of the text, so a
+re-run writes the same rows. Dry-run by default; ``--apply`` to write.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from sqlalchemy.orm import load_only  # noqa: E402
 
 from data.database import get_db_manager  # noqa: E402
 from data.db_models import DigitizedText, Translation  # noqa: E402
-from data.search_vectors import sync_offloaded_vector  # noqa: E402
+from data.search_vectors import chunk_text, sync_search_chunks  # noqa: E402
 from utils.content_storage import read_text_field  # noqa: E402
 
 _TEXT_COLUMNS = (
@@ -33,28 +33,34 @@ _TEXT_COLUMNS = (
 
 
 def backfill(db, *, apply: bool) -> dict[str, int]:
-    counts = {"offloaded": 0, "written": 0, "missing": 0}
+    counts = {"texts": 0, "chunks": 0, "written": 0, "missing": 0}
     for model, inline, key in _TEXT_COLUMNS:
         rows = (
             db.query(model)
             .options(load_only(model.id, model.document_id, inline, key))
-            .filter(inline.is_(None), key.isnot(None))
             .order_by(model.document_id, model.id)
             .all()
         )
         for row in rows:
-            counts["offloaded"] += 1
+            counts["texts"] += 1
             object_key = getattr(row, key.key)
-            body = read_text_field(inline=None, key=object_key)
+            body = read_text_field(inline=getattr(row, inline.key), key=object_key)
             if not body:
-                counts["missing"] += 1
-                print(
-                    f"  ! {model.__tablename__} {row.id} ({row.document_id}): {object_key} missing"
-                )
+                if object_key:
+                    counts["missing"] += 1
+                    print(
+                        f"  ! {model.__tablename__} {row.id} ({row.document_id}): "
+                        f"{object_key} missing"
+                    )
                 continue
-            print(f"  {model.__tablename__} {row.id} ({row.document_id}): {len(body):,} chars")
+            chunks = len(chunk_text(body))
+            counts["chunks"] += chunks
+            print(
+                f"  {model.__tablename__} {row.id} ({row.document_id}): "
+                f"{len(body):,} chars, {chunks} chunks"
+            )
             if apply:
-                sync_offloaded_vector(db, row, body)
+                sync_search_chunks(db, row, body)
                 counts["written"] += 1
     return counts
 

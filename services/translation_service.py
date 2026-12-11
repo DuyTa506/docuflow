@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from config.settings import normalize_lang_code, settings
 from data.database import get_db_manager
 from data.db_models import DigitizedText, Translation, TreeIndex
-from data.search_vectors import sync_offloaded_vector
+from data.search_vectors import sync_search_chunks
 from services.base_service import BaseTaskService
 from services.task_manager import task_manager
 from utils.export_paths import overlay_rollback_enabled
@@ -673,7 +673,7 @@ class TranslationService(BaseTaskService):
                     t.translation_mode = result.get("translation_mode")
                     t.degraded_units = translator.degraded_report()
                     t.status = "IN_PROGRESS"
-                    sync_offloaded_vector(db, t)
+                    sync_search_chunks(db, t)
 
         if translator.degraded_units:
             result["degraded_units"] = translator.degraded_units

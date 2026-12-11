@@ -18,7 +18,7 @@ from core.constants import OCR_FAILED_PAGE_TYPE
 from data.database import get_db_manager
 from data.db_models import DigitizedText, Document
 from data.id_generator import IdGenerator
-from data.search_vectors import sync_offloaded_vector
+from data.search_vectors import sync_search_chunks
 from services.base_service import BaseTaskService
 from services.normalization_service import NormalizationService
 from services.task_manager import TaskManager, task_manager
@@ -1099,7 +1099,7 @@ class DocumentService(BaseTaskService):
             dt.ocr_content_key = ocr_key
             dt.normalized_content = norm_inline
             dt.normalized_content_key = norm_key
-            sync_offloaded_vector(db, dt, normalized_text)
+            sync_search_chunks(db, dt, normalized_text)
             doc = db.query(Document).filter(Document.id == document_id).first()
             if doc:
                 doc.processing_status = "EXTRACTED"
