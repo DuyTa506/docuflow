@@ -1,5 +1,5 @@
-"""scripts/backfill_search_vectors.py fills the offloaded-text search vector of
-rows whose text lives only in MinIO; dry-run by default, idempotent on --apply."""
+"""scripts/backfill_search_vectors.py rebuilds the search chunks of every content and
+translation text, inline or in MinIO; dry-run by default, idempotent on --apply."""
 
 import importlib.util
 from pathlib import Path
@@ -30,6 +30,7 @@ def _seed(session):
             id="TR_B1", document_id="DOC_B1", target_language="vi", translated_content_key="k/tr.md"
         )
     )
+    session.add(Translation(id="TR_B2", document_id="DOC_B2", target_language="vi"))
     session.add(
         DigitizedText(id="DT_B3", document_id="DOC_B3", normalized_content_key="k/missing.md")
     )
@@ -42,9 +43,11 @@ _MINIO = {"k/dt_b1.md": "建模与仿真", "k/tr.md": "Mô hình hóa"}
 def _run(session, apply):
     module = _load()
     with (
-        patch.object(module, "sync_offloaded_vector") as sync,
+        patch.object(module, "sync_search_chunks") as sync,
         patch.object(
-            module, "read_text_field", side_effect=lambda inline, key: _MINIO.get(key, "")
+            module,
+            "read_text_field",
+            side_effect=lambda inline, key: inline or _MINIO.get(key, ""),
         ),
     ):
         counts = module.backfill(session, apply=apply)
@@ -57,21 +60,21 @@ def test_dry_run_reads_but_writes_nothing(test_db_session):
     counts, sync = _run(test_db_session, apply=False)
 
     sync.assert_not_called()
-    assert counts == {"offloaded": 3, "written": 0, "missing": 1}
+    assert counts == {"texts": 5, "chunks": 3, "written": 0, "missing": 1}
 
 
-def test_apply_writes_each_offloaded_row_from_its_minio_text(test_db_session):
+def test_apply_chunks_every_text_inline_or_in_minio(test_db_session):
     _seed(test_db_session)
 
     counts, sync = _run(test_db_session, apply=True)
 
     written = {(c.args[1].id, c.args[2]) for c in sync.call_args_list}
-    assert written == {("DT_B1", "建模与仿真"), ("TR_B1", "Mô hình hóa")}
+    assert written == {("DT_B1", "建模与仿真"), ("DT_B2", "inline"), ("TR_B1", "Mô hình hóa")}
     assert all(c.args[0] is test_db_session for c in sync.call_args_list)
-    assert counts == {"offloaded": 3, "written": 2, "missing": 1}
+    assert counts == {"texts": 5, "chunks": 3, "written": 3, "missing": 1}
 
 
-def test_apply_twice_writes_the_same_vectors(test_db_session):
+def test_apply_twice_writes_the_same_chunks(test_db_session):
     _seed(test_db_session)
 
     _first, sync1 = _run(test_db_session, apply=True)

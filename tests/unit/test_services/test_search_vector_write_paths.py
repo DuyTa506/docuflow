@@ -1,10 +1,5 @@
-"""Write paths keep the offloaded-text search vector current.
-
-Large texts are offloaded to MinIO and their inline column is NULL, so the
-generated tsvector column is empty for them. The app writes their words into
-``*_offloaded_tsv`` (data/search_vectors.sync_offloaded_vector) wherever the
-text is (re)written.
-"""
+"""Write paths rebuild a text's search chunks (data/search_vectors.sync_search_chunks)
+wherever the text is (re)written, inline or offloaded to MinIO."""
 
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,7 +26,7 @@ def _seed(session, doc_id, fmt):
     session.flush()
 
 
-async def test_extraction_writes_the_offloaded_vector_from_the_normalized_text(
+async def test_extraction_chunks_the_normalized_text(
     test_db_session,
 ):
     _seed(test_db_session, "DOC_W1", "docx")
@@ -48,7 +43,7 @@ async def test_extraction_writes_the_offloaded_vector_from_the_normalized_text(
         patch("utils.content_storage.maybe_offload_text", side_effect=_offload),
         patch("services.document_service.settings.stage_rerun_use_temporal", True),
         patch("services.stage_dispatch.submit_stage", new_callable=AsyncMock),
-        patch("services.document_service.sync_offloaded_vector") as sync,
+        patch("services.document_service.sync_search_chunks") as sync,
     ):
         extractor.return_value.extract.return_value = []
         await DocumentService()._run_extraction_body(
@@ -69,7 +64,7 @@ async def test_extraction_writes_the_offloaded_vector_from_the_normalized_text(
     assert "建模" in text
 
 
-async def test_finished_translation_resyncs_the_offloaded_vector(test_db_session):
+async def test_finished_translation_rebuilds_its_chunks(test_db_session):
     _seed(test_db_session, "DOC_W2", "image")
     test_db_session.add(
         DigitizedText(id="DT_W2", document_id="DOC_W2", normalized_content="Văn bản nguồn")
@@ -94,7 +89,7 @@ async def test_finished_translation_resyncs_the_offloaded_vector(test_db_session
         patch("api.dependencies.get_llm_client"),
         patch("core.pageindex.enrichment.translator.StructuredTranslator") as translator,
         patch("services.object_storage.get_object_storage"),
-        patch("services.translation_service.sync_offloaded_vector") as sync,
+        patch("services.translation_service.sync_search_chunks") as sync,
     ):
         translator.return_value.configure_mock(
             degraded_units=[], term_repairs=[], **{"degraded_report.return_value": None}

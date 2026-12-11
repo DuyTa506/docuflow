@@ -5,11 +5,9 @@ Full-text search across documents, text content, keywords, and translations.
 Returns the same item shape as GET /api/v2/documents (DocumentListItem).
 """
 
-from functools import reduce
 from typing import List, Optional, Set, Tuple
 
-from sqlalchemy import and_, func, literal_column, or_
-from sqlalchemy.dialects.postgresql import TSVECTOR
+from sqlalchemy import and_, false, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from data.db_models import (
@@ -17,10 +15,11 @@ from data.db_models import (
     Document,
     DocumentKeyword,
     Keyword,
+    SearchChunk,
     Task,
     Translation,
 )
-from data.search_vectors import space_han
+from data.search_vectors import query_pieces
 from services.document_review_service import review_fields
 from utils.digest_format import document_display_title
 
@@ -101,8 +100,8 @@ class SearchService:
             )
             dt_q = dt_q.filter(
                 self._word_match(
-                    "digitized_texts.normalized_content_tsv",
-                    "digitized_texts.normalized_offloaded_tsv",
+                    DigitizedText.id,
+                    SearchChunk.digitized_text_id,
                     DigitizedText.normalized_content,
                     query,
                     is_postgres,
@@ -159,8 +158,8 @@ class SearchService:
                 .join(Document, Translation.document_id == Document.id)
                 .filter(
                     self._word_match(
-                        "translations.translated_content_tsv",
-                        "translations.translated_offloaded_tsv",
+                        Translation.id,
+                        SearchChunk.translation_id,
                         Translation.translated_content,
                         query,
                         is_postgres,
@@ -197,20 +196,26 @@ class SearchService:
         return {"items": items, "total": total, "query": query}
 
     @staticmethod
-    def _word_match(
-        tsv_column: str, offloaded_tsv_column: str, text_column, query: str, is_postgres: bool
-    ):
-        """Postgres: words in the stored tsvector column (GIN; never re-parses the
-        text, even on a seq scan). Each whitespace piece is a phrase, Han characters
-        spaced like the index so they must be adjacent; pieces are ANDed. Text
-        offloaded to MinIO (inline NULL) matches its app-written column instead.
-        Elsewhere (SQLite tests): substring ILIKE."""
+    def _word_match(id_column, chunk_source_column, text_column, query: str, is_postgres: bool):
+        """Postgres: the text has, for every whitespace piece, a chunk whose stored
+        words (GIN; never re-parsed) hold the piece as a phrase, Han characters
+        spaced like the index so they must be adjacent. Pieces may sit in different
+        chunks: the AND is per text, as it was over the whole-text vector. Chunks
+        cover inline and offloaded text alike. Elsewhere (SQLite tests): ILIKE."""
         if is_postgres:
-            phrases = [func.phraseto_tsquery("simple", space_han(p)) for p in query.split()]
-            tsquery = reduce(lambda a, b: a.op("&&")(b), phrases)
-            inline = literal_column(tsv_column, type_=TSVECTOR).op("@@")(tsquery)
-            offloaded = literal_column(offloaded_tsv_column, type_=TSVECTOR).op("@@")(tsquery)
-            return or_(inline, and_(text_column.is_(None), offloaded))
+            pieces = query_pieces(query)
+            if not pieces:
+                return false()
+            return and_(
+                *(
+                    id_column.in_(
+                        select(chunk_source_column).where(
+                            SearchChunk.tsv.op("@@")(func.phraseto_tsquery("simple", piece))
+                        )
+                    )
+                    for piece in pieces
+                )
+            )
         return text_column.ilike(f"%{query}%")
 
     @staticmethod

@@ -7,7 +7,7 @@ from typing import List, Optional
 from sqlalchemy.orm import Session, defer
 
 from data.db_models import Translation
-from data.search_vectors import sync_offloaded_vector
+from data.search_vectors import sync_search_chunks
 
 
 class TranslationRepository:
@@ -70,7 +70,7 @@ class TranslationRepository:
             t.translated_file_path = None
             t.translation_mode = None
             t.status = "PENDING_REVIEW"
-            sync_offloaded_vector(self.db, t)
+            sync_search_chunks(self.db, t)
             self.db.commit()
             self.db.refresh(t)
         return t

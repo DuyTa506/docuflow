@@ -116,57 +116,65 @@ def _search_postgres(search_in, query="điện", inline_params=False):
     return _filter_sql(db, postgresql.dialect(), inline_params)
 
 
+def _chunk_match(source_id, fk, query):
+    return (
+        f"{source_id} IN (SELECT search_chunks.{fk} FROM search_chunks "
+        f"WHERE search_chunks.tsv @@ phraseto_tsquery('simple', '{query}'))"
+    )
+
+
+_CONTENT = ("digitized_texts.id", "digitized_text_id")
+_TRANSLATION = ("translations.id", "translation_id")
+
+
 class TestSearchQueryShape:
-    """Word search reads stored tsvector columns, so no plan ever re-parses the text."""
+    """Word search reads the GIN-indexed chunk vectors (data/search_vectors.py), so no
+    plan re-parses the text and no phrase falls past the tsvector position cap."""
 
-    def test_postgres_content_matches_stored_tsvector_column(self):
-        sql = _search_postgres(["content"])
-        assert "digitized_texts.normalized_content_tsv @@ phraseto_tsquery" in sql
+    def test_postgres_content_matches_its_chunks(self):
+        sql = " ".join(_search_postgres(["content"], inline_params=True).split())
+        assert _chunk_match(*_CONTENT, "điện") in sql
         assert "to_tsvector" not in sql
+        assert "_tsv" not in sql
 
-    def test_postgres_translations_match_stored_tsvector_column(self):
-        sql = _search_postgres(["translations"])
-        assert "translations.translated_content_tsv @@ phraseto_tsquery" in sql
+    def test_postgres_translations_match_their_chunks(self):
+        sql = " ".join(_search_postgres(["translations"], inline_params=True).split())
+        assert _chunk_match(*_TRANSLATION, "điện") in sql
         assert "ILIKE" not in sql.upper()
+        assert "_tsv" not in sql
 
     def test_han_characters_are_separate_adjacent_words(self):
         """'simple' keeps a Han run as one token; each character is its own word, and
         the query needs them next to each other (建模 matches, 模建 does not)."""
-        sql = _search_postgres(["content"], "建模", inline_params=True)
-        assert "normalized_content_tsv @@ phraseto_tsquery('simple', ' 建  模 ')" in sql
+        sql = " ".join(_search_postgres(["content"], "建模", inline_params=True).split())
+        assert _chunk_match(*_CONTENT, " 建 模 ") in sql
         assert "plainto_tsquery" not in sql
 
-    def test_whitespace_pieces_are_anded_phrases(self):
-        sql = _search_postgres(["content"], "Simulink  模型", inline_params=True)
+    def test_whitespace_pieces_are_anded_per_text_not_per_chunk(self):
+        """Each piece is a phrase inside one chunk; the pieces may sit on different
+        pages, so the AND is over the text's chunks, as it was over the whole text."""
+        sql = " ".join(_search_postgres(["content"], "Simulink  模型", inline_params=True).split())
         assert (
-            "normalized_content_tsv @@ (phraseto_tsquery('simple', 'Simulink') "
-            "&& phraseto_tsquery('simple', ' 模  型 '))"
+            f"{_chunk_match(*_CONTENT, 'Simulink')} AND {_chunk_match(*_CONTENT, ' 模 型 ')}"
         ) in sql
 
     def test_latin_words_keep_plainto_semantics(self):
         """'biến tần' is still 'biến' & 'tần' (any order), as plainto_tsquery gave."""
-        sql = _search_postgres(["translations"], " biến tần ", inline_params=True)
+        sql = " ".join(_search_postgres(["translations"], " biến tần ", inline_params=True).split())
         assert (
-            "translated_content_tsv @@ (phraseto_tsquery('simple', 'biến') "
-            "&& phraseto_tsquery('simple', 'tần'))"
+            f"{_chunk_match(*_TRANSLATION, 'biến')} AND {_chunk_match(*_TRANSLATION, 'tần')}"
         ) in sql
 
-    def test_offloaded_content_matches_its_app_written_vector(self):
-        """Text offloaded to MinIO has a NULL inline column: its words live in the
-        app-written column and are matched by the same tsquery."""
-        sql = _search_postgres(["content"], "建模", inline_params=True)
-        assert (
-            "digitized_texts.normalized_content IS NULL AND "
-            "(digitized_texts.normalized_offloaded_tsv @@ phraseto_tsquery('simple', ' 建  模 '))"
-        ) in sql
+    def test_a_piece_without_words_is_ignored_like_before(self):
+        """'simple' gives '---' no words; && used to drop it from the query."""
+        sql = " ".join(_search_postgres(["content"], "SKiM ---", inline_params=True).split())
+        assert _chunk_match(*_CONTENT, "SKiM") in sql
+        assert "'---'" not in sql
 
-    def test_offloaded_translations_match_their_app_written_vector(self):
-        sql = _search_postgres(["translations"], " biến tần ", inline_params=True)
-        assert (
-            "translations.translated_content IS NULL AND "
-            "(translations.translated_offloaded_tsv @@ (phraseto_tsquery('simple', 'biến') "
-            "&& phraseto_tsquery('simple', 'tần')))"
-        ) in sql
+    def test_a_query_without_words_matches_nothing(self):
+        sql = " ".join(_search_postgres(["content"], "--- +", inline_params=True).split())
+        assert "search_chunks" not in sql
+        assert "false" in sql.lower()
 
     def test_snippet_finds_a_contiguous_chinese_query(self):
         text = "前言" * 80 + "基于Simulink的建模与仿真研究方法" + "结论" * 80

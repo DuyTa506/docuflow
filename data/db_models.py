@@ -11,6 +11,7 @@ from datetime import datetime
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Float,
@@ -21,6 +22,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 
@@ -304,8 +306,6 @@ class DigitizedText(Base):
     normalized_content = Column(Text, nullable=True)
     ocr_content_key = Column(String, nullable=True)
     normalized_content_key = Column(String, nullable=True)
-    # Postgres also has normalized_content_tsv (generated, unmapped, never written;
-    # data/database.py::_SEARCH_VECTOR_DDL). Autogenerate must not drop it.
     text_overridden = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -332,7 +332,6 @@ class Translation(Base):
     target_language = Column(String, nullable=False, default="vi")
     translated_content = Column(Text, nullable=True)
     translated_content_key = Column(String, nullable=True)
-    # Postgres also has translated_content_tsv (generated, unmapped, never written).
     translated_file_path = Column(String, nullable=True)
     translated_elements = Column(Text, nullable=True)  # JSON list of translated layout blocks
     translated_elements_key = Column(String, nullable=True)
@@ -353,6 +352,46 @@ class Translation(Base):
         return (
             f"<Translation(id={self.id}, doc_id={self.document_id}, lang={self.target_language})>"
         )
+
+
+# ─── Search chunks ───────────────────────────────────────────────────
+
+
+class SearchChunk(Base):
+    """Words of one bounded slice of a content or translation text, for word search.
+
+    Postgres caps tsvector positions at 16383, so one vector over a whole book
+    cannot match a phrase past ~16k words; each chunk stays far below the cap.
+    Written by ``data/search_vectors.sync_search_chunks`` (Postgres only)."""
+
+    __tablename__ = "search_chunks"
+    __table_args__ = (
+        CheckConstraint(
+            "(digitized_text_id IS NULL) <> (translation_id IS NULL)",
+            name="ck_search_chunks_one_source",
+        ),
+        # No pending list: while it holds a fresh book's rows every query scans it
+        # and the planner falls back to detoasting every chunk.
+        Index(
+            "ix_search_chunks_tsv",
+            "tsv",
+            postgresql_using="gin",
+            postgresql_with={"fastupdate": "off"},
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    document_id = Column(
+        String, ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    digitized_text_id = Column(
+        String, ForeignKey("digitized_texts.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    translation_id = Column(
+        String, ForeignKey("translations.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    chunk_no = Column(Integer, nullable=False)
+    tsv = Column(Text().with_variant(TSVECTOR(), "postgresql"), nullable=False)
 
 
 # ─── Summaries ───────────────────────────────────────────────────────

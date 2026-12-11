@@ -156,12 +156,12 @@ class TestClearExtractionArtifacts:
         assert updated.normalized_content == "user correction"
         assert updated.text_overridden is True
 
-    def test_update_digitized_text_resyncs_the_offloaded_search_vector(self, test_db_session):
-        """An uploaded correction is inline text: a MinIO-era vector must not linger."""
+    def test_update_digitized_text_rebuilds_its_search_chunks(self, test_db_session):
+        """An uploaded correction replaces the words search matches."""
         doc_id = _seed_document(test_db_session)
         repo = DocumentRepository(test_db_session)
 
-        with patch("data.repositories.document_repo.sync_offloaded_vector") as sync:
+        with patch("data.repositories.document_repo.sync_search_chunks") as sync:
             updated = repo.update_digitized_text(doc_id, "user correction")
 
         sync.assert_called_once_with(test_db_session, updated)

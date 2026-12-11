@@ -24,7 +24,7 @@ from data.db_models import (
     TreeIndex,
     TreeNode,
 )
-from data.search_vectors import sync_offloaded_vector
+from data.search_vectors import sync_search_chunks
 
 # Digest-side JSON a document listing never shows (termbase alone reaches 40 KB).
 _LIST_DEFERRED = (
@@ -178,7 +178,7 @@ class DocumentRepository:
         if dt:
             dt.normalized_content = content
             dt.text_overridden = True
-            sync_offloaded_vector(self.db, dt)
+            sync_search_chunks(self.db, dt)
             self.db.commit()
             self.db.refresh(dt)
         return dt

@@ -33,12 +33,12 @@ class TestTranslationRepositoryList:
 
 
 class TestTranslationRepositoryUpdate:
-    def test_override_resyncs_the_offloaded_search_vector(self):
+    def test_override_rebuilds_its_search_chunks(self):
         db = MagicMock()
         row = _row("T1", "vi", "COMPLETED")
         db.query.return_value.filter.return_value.first.return_value = row
 
-        with patch("data.repositories.translation_repo.sync_offloaded_vector") as sync:
+        with patch("data.repositories.translation_repo.sync_search_chunks") as sync:
             TranslationRepository(db).update("T1", "DOC_001", "bản sửa")
 
         assert row.translated_content == "bản sửa"
